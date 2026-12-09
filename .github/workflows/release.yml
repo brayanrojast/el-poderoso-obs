@@ -87,7 +87,7 @@ jobs:
             --mainExe el-poderoso-obs \
             --bundleId "$PACK_ID" \
             --signAppIdentity "$SIGN_ID" \
-            --signEntitlements packaging/macos/entitlements.plist \
+            --signEntitlements packaging/macos/el-poderoso-obs.entitlements \
             --keychain "$KEYCHAIN" \
             -o Releases
           ls -la Releases
