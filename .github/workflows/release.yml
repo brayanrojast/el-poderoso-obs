@@ -1,0 +1,120 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+  TARGET: x86_64-apple-darwin
+  ETAPA: "0"
+  PACK_ID: com.brayanrojast.elpoderosoobs
+  VPK_VERSION: "1.2.161"
+  REPO_DESCARGAS: https://github.com/brayanrojast/el-poderoso-obs-descargas
+
+jobs:
+  macos:
+    name: macOS Intel → release
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versión
+        run: echo "VERSION=0.${ETAPA}.${{ github.run_number }}" >> "$GITHUB_ENV"
+
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (código de macOS)
+        run: cargo clippy --target "$TARGET" --workspace -- -D warnings
+
+      - name: Compilar
+        run: cargo build --release --target "$TARGET" -p el-poderoso-obs
+
+      - name: Armar .app
+        run: packaging/macos/build-app.sh "$VERSION" "target/$TARGET/release/el-poderoso-obs" dist
+
+      - name: Importar certificado en keychain temporal
+        env:
+          P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KC="$RUNNER_TEMP/firma.keychain-db"
+          KC_PASS="$(uuidgen)"
+          echo "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC" > /dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # Certificado autofirmado: se firma con su hash SHA-1 (por nombre codesign no lo acepta si no es de confianza).
+          security find-identity -p codesigning "$KC"
+          HASH="$(security find-identity -p codesigning "$KC" | grep 'el-poderoso-obs Dev' | head -1 | awk '{print $2}')"
+          test -n "$HASH" || { echo "No se encontró el certificado 'el-poderoso-obs Dev'"; exit 1; }
+          echo "SIGN_ID=$HASH" >> "$GITHUB_ENV"
+          echo "KEYCHAIN=$KC" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Instalar vpk
+        run: dotnet tool install -g vpk --version "$VPK_VERSION"
+
+      - name: Bajar release anterior (para deltas)
+        env:
+          DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+        run: vpk download github --repoUrl "$REPO_DESCARGAS" --token "$DESCARGAS_TOKEN" -o Releases || echo "Sin release anterior"
+
+      - name: Empaquetar y firmar (vpk pack)
+        run: |
+          vpk pack \
+            --packId "$PACK_ID" \
+            --packVersion "$VERSION" \
+            --packTitle "El poderoso OBS" \
+            --packAuthors "brayanrojast" \
+            --packDir "dist/El poderoso OBS.app" \
+            --mainExe el-poderoso-obs \
+            --bundleId "$PACK_ID" \
+            --signAppIdentity "$SIGN_ID" \
+            --signEntitlements packaging/macos/entitlements.plist \
+            --keychain "$KEYCHAIN" \
+            -o Releases
+          ls -la Releases
+
+      - name: Verificar firma
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/check" && mkdir -p "$RUNNER_TEMP/check"
+          ditto -x -k Releases/*-Portable.zip "$RUNNER_TEMP/check"
+          APP="$(find "$RUNNER_TEMP/check" -maxdepth 2 -name '*.app' | head -1)"
+          codesign -dvv "$APP" 2>&1
+          codesign -d -r- "$APP" 2>&1
+          codesign --verify --deep --strict "$APP" 2>&1 || echo "Aviso: verificación estricta falló (esperable con certificado autofirmado sin confianza)"
+
+      - name: Publicar en el-poderoso-obs-descargas
+        env:
+          DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+        run: |
+          vpk upload github \
+            --repoUrl "$REPO_DESCARGAS" \
+            --token "$DESCARGAS_TOKEN" \
+            --publish \
+            --releaseName "El poderoso OBS $VERSION" \
+            --tag "v$VERSION" \
+            -o Releases
+
+      - name: Borrar keychain temporal
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN" || true; fi

@@ -1,0 +1,20 @@
+[package]
+name = "el-poderoso-obs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "el-poderoso-obs"
+path = "src/main.rs"
+
+[dependencies]
+obs-core.workspace = true
+obs-platform.workspace = true
+platform-macos.workspace = true
+velopack = "=1.2.161"
+gpui = "=0.2.2"
+log = "0.4"
+simplelog = "0.12"
+anyhow = "1"

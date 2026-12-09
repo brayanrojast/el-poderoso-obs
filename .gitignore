@@ -1,0 +1,5 @@
+/target
+/Releases
+/dist
+*.p12
+.DS_Store

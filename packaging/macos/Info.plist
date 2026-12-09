@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>es</string>
+	<key>CFBundleDisplayName</key>
+	<string>El poderoso OBS</string>
+	<key>CFBundleName</key>
+	<string>El poderoso OBS</string>
+	<key>CFBundleExecutable</key>
+	<string>el-poderoso-obs</string>
+	<!-- No cambiarlo nunca: macOS asocia los permisos a este id. -->
+	<key>CFBundleIdentifier</key>
+	<string>com.brayanrojast.elpoderosoobs</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__VERSION__</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.video</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>El poderoso OBS usa la cámara para mostrarla en tus escenas y transmisiones.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>El poderoso OBS usa el micrófono para incluir tu voz en transmisiones y grabaciones.</string>
+</dict>
+</plist>

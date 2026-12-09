@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/obs-core", "crates/obs-platform", "crates/platform-macos", "app"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+obs-core = { path = "crates/obs-core" }
+obs-platform = { path = "crates/obs-platform" }
+platform-macos = { path = "crates/platform-macos" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+debug = "line-tables-only"
