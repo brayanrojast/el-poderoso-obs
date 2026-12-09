@@ -1,0 +1,162 @@
+#![allow(deprecated)]
+//! Imágenes y texto rasterizados en CPU una sola vez (al cambiar), en BGRA premultiplicado.
+
+use objc2_core_foundation::{
+    CFAttributedString, CFDictionary, CFRetained, CFString, CFType, CGFloat, CGPoint, CGRect,
+    CGSize,
+};
+use objc2_core_graphics::{
+    CGBitmapContextCreate, CGBitmapInfo, CGColor, CGColorSpace, CGContext, CGImage,
+    CGImageAlphaInfo,
+};
+use objc2_core_text::{
+    kCTFontAttributeName, kCTForegroundColorAttributeName, CTFont, CTFontUIFontType, CTLine,
+};
+use std::ptr;
+
+pub struct ImagenCpu {
+    pub ancho: usize,
+    pub alto: usize,
+    pub bgra: Vec<u8>,
+}
+
+/// BGRA premultiplicado (little-endian, alfa primero) = kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little.
+fn info_bgra() -> u32 {
+    CGImageAlphaInfo::PremultipliedFirst.0 | CGBitmapInfo::ByteOrder32Little.0
+}
+
+fn contexto(ancho: usize, alto: usize, datos: &mut [u8]) -> Option<CFRetained<CGContext>> {
+    let espacio = CGColorSpace::new_device_rgb()?;
+    unsafe {
+        CGBitmapContextCreate(
+            datos.as_mut_ptr().cast(),
+            ancho,
+            alto,
+            8,
+            ancho * 4,
+            Some(&espacio),
+            info_bgra(),
+        )
+    }
+}
+
+fn color(rgba: u32) -> CFRetained<CGColor> {
+    let r = ((rgba >> 24) & 0xFF) as CGFloat / 255.0;
+    let g = ((rgba >> 16) & 0xFF) as CGFloat / 255.0;
+    let b = ((rgba >> 8) & 0xFF) as CGFloat / 255.0;
+    let a = (rgba & 0xFF) as CGFloat / 255.0;
+    CGColor::new_srgb(r, g, b, a)
+}
+
+/// Carga una imagen (PNG, JPEG, HEIC…) con ImageIO a través de NSImage.
+pub fn cargar_imagen(ruta: &str) -> Result<ImagenCpu, String> {
+    use objc2::AllocAnyThread;
+    use objc2_app_kit::NSImage;
+    use objc2_foundation::NSString;
+    let img = NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(ruta))
+        .ok_or_else(|| format!("no se pudo abrir {ruta}"))?;
+    let cg = unsafe { img.CGImageForProposedRect_context_hints(ptr::null_mut(), None, None) }
+        .ok_or("formato de imagen no soportado")?;
+    let cg: &CGImage = &cg;
+    let (mut w, mut h) = (CGImage::width(Some(cg)), CGImage::height(Some(cg)));
+    // Límite de textura razonable.
+    let max = 4096usize;
+    if w > max || h > max {
+        let f = max as f64 / w.max(h) as f64;
+        w = ((w as f64 * f) as usize).max(1);
+        h = ((h as f64 * f) as usize).max(1);
+    }
+    let mut datos = vec![0u8; w * h * 4];
+    let ctx = contexto(w, h, &mut datos).ok_or("no se pudo crear el contexto")?;
+    CGContext::draw_image(
+        Some(&ctx),
+        CGRect {
+            origin: CGPoint { x: 0.0, y: 0.0 },
+            size: CGSize {
+                width: w as f64,
+                height: h as f64,
+            },
+        },
+        Some(cg),
+    );
+    drop(ctx);
+    Ok(ImagenCpu {
+        ancho: w,
+        alto: h,
+        bgra: datos,
+    })
+}
+
+/// Dibuja texto (varias líneas) con la fuente del sistema.
+pub fn renderizar_texto(
+    texto: &str,
+    tamano: f32,
+    color_rgba: u32,
+    fondo: Option<u32>,
+) -> Result<ImagenCpu, String> {
+    let tamano = tamano.clamp(8.0, 400.0) as CGFloat;
+    let fuente = unsafe {
+        CTFont::new_ui_font_for_language(CTFontUIFontType::EmphasizedSystem, tamano, None)
+    }
+    .ok_or("no hay fuente del sistema")?;
+    let col = color(color_rgba);
+    let atributos = {
+        let claves: [&CFString; 2] =
+            unsafe { [kCTFontAttributeName, kCTForegroundColorAttributeName] };
+        let valores: [&CFType; 2] = [fuente.as_ref(), col.as_ref()];
+        CFDictionary::<CFString, CFType>::from_slices(&claves, &valores)
+    };
+    let lineas: Vec<&str> = if texto.is_empty() {
+        vec![" "]
+    } else {
+        texto.lines().collect()
+    };
+    let mut ctlineas = Vec::new();
+    let mut ancho: CGFloat = 1.0;
+    let (mut asc, mut desc, mut lead) = (0.0 as CGFloat, 0.0 as CGFloat, 0.0 as CGFloat);
+    for l in &lineas {
+        let s = CFString::from_str(if l.is_empty() { " " } else { l });
+        let at = unsafe { CFAttributedString::new(None, Some(&s), Some(atributos.as_opaque())) }
+            .ok_or("texto inválido")?;
+        let linea = unsafe { CTLine::with_attributed_string(&at) };
+        let (mut a, mut d, mut le) = (0.0, 0.0, 0.0);
+        let w = unsafe { linea.typographic_bounds(&mut a, &mut d, &mut le) };
+        ancho = ancho.max(w);
+        asc = asc.max(a);
+        desc = desc.max(d);
+        lead = lead.max(le);
+        ctlineas.push(linea);
+    }
+    let alto_linea = (asc + desc + lead).max(tamano);
+    let margen = (tamano * 0.35).ceil();
+    let w = (ancho + 2.0 * margen).ceil() as usize;
+    let h = (alto_linea * ctlineas.len() as CGFloat + 2.0 * margen).ceil() as usize;
+    let (w, h) = (w.clamp(2, 8192), h.clamp(2, 8192));
+    let mut datos = vec![0u8; w * h * 4];
+    let ctx = contexto(w, h, &mut datos).ok_or("no se pudo crear el contexto")?;
+    if let Some(f) = fondo {
+        CGContext::set_fill_color_with_color(Some(&ctx), Some(&color(f)));
+        CGContext::fill_rect(
+            Some(&ctx),
+            CGRect {
+                origin: CGPoint { x: 0.0, y: 0.0 },
+                size: CGSize {
+                    width: w as f64,
+                    height: h as f64,
+                },
+            },
+        );
+    }
+    for (i, linea) in ctlineas.iter().enumerate() {
+        // CoreGraphics tiene el origen abajo.
+        let y = h as CGFloat - margen - asc - alto_linea * i as CGFloat;
+        CGContext::set_text_position(Some(&ctx), margen, y);
+        unsafe { linea.draw(&ctx) };
+    }
+    drop(ctx);
+    Ok(ImagenCpu {
+        ancho: w,
+        alto: h,
+        bgra: datos,
+    })
+}

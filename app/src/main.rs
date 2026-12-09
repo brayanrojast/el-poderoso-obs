@@ -1,9 +1,12 @@
 //! El poderoso OBS — punto de entrada.
 
+mod almacen;
 mod diagnostico;
 mod logs;
+mod tema;
 mod ui;
 mod updater;
+mod vista;
 
 use gpui::{px, size, App, AppContext, Application, Bounds, WindowBounds, WindowOptions};
 use std::sync::Arc;
@@ -24,7 +27,6 @@ fn main() {
     );
 
     Application::new().run(move |cx: &mut App| {
-        // Cerrar la ventana cierra la app.
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -32,28 +34,31 @@ fn main() {
         })
         .detach();
 
-        // Al cerrar: si hay una versión descargada, aplicarla sin reiniciar.
+        let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
+        let act = actualizador.clone();
+        let ventana = cx
+            .open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(1100.), px(700.))),
+                    titlebar: Some(gpui::TitlebarOptions {
+                        title: Some(obs_core::NOMBRE_APP.into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                move |_, cx| cx.new(|cx| ui::Estudio::new(act, cx)),
+            )
+            .expect("no se pudo abrir la ventana");
+
+        // Al cerrar: detener salidas (la grabación queda cerrada bien) y aplicar la actualización descargada.
         let al_salir = actualizador.clone();
-        cx.on_app_quit(move |_| {
+        cx.on_app_quit(move |cx| {
+            let _ = ventana.update(cx, |estudio, _, _| estudio.cerrar());
             al_salir.aplicar_al_salir();
             async {}
         })
         .detach();
-
-        let bounds = Bounds::centered(None, size(px(560.), px(360.)), cx);
-        let ventana = actualizador.clone();
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(obs_core::NOMBRE_APP.into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            move |_, cx| cx.new(|cx| ui::VentanaPrincipal::new(ventana, cx)),
-        )
-        .expect("no se pudo abrir la ventana");
         cx.activate(true);
     });
 }

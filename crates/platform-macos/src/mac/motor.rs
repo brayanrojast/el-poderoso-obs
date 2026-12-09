@@ -1,0 +1,698 @@
+//! Motor: mantiene vivas las fuentes de todas las escenas, compone a ritmo fijo y alimenta encoders y salidas.
+
+use super::audio::MotorAudio;
+use super::camara::SesionAv;
+use super::compositor::{CapaDibujo, Compositor, Lienzo as LienzoGpu, OrigenCapa};
+use super::encoder_video::EncoderVideo;
+use super::entrada_audio::EntradaAudio;
+use super::gpu::Gpu;
+use super::pantalla::Captura;
+use super::ranura::Ranura;
+use super::texturas::{self, ImagenCpu};
+use obs_core::clock::{Reloj, RitmoFijo};
+use obs_core::media::Paquete;
+use obs_core::proyecto::{Ajustes, Destino, Fuente, Lienzo, Proyecto, Rect};
+use obs_core::publisher::{self, Estadisticas, ParametrosDestino};
+use obs_core::recorder::{self, EstadoGrabacion};
+use obs_core::salidas::Distribuidor;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Identidad de una fuente: dos capas con la misma clave comparten la captura.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ClaveFuente {
+    Pantalla(u32),
+    Ventana(u32),
+    Camara(String),
+    Imagen(String),
+    Texto {
+        texto: String,
+        tamano: u32,
+        color: u32,
+        fondo: Option<u32>,
+    },
+}
+
+impl ClaveFuente {
+    pub fn de(f: &Fuente) -> ClaveFuente {
+        match f {
+            Fuente::Pantalla { display_id, .. } => ClaveFuente::Pantalla(*display_id),
+            Fuente::Ventana { window_id, .. } => ClaveFuente::Ventana(*window_id),
+            Fuente::Camara { device_id, .. } => ClaveFuente::Camara(device_id.clone()),
+            Fuente::Imagen { ruta } => ClaveFuente::Imagen(ruta.clone()),
+            Fuente::Texto {
+                texto,
+                tamano,
+                color,
+                fondo,
+            } => ClaveFuente::Texto {
+                texto: texto.clone(),
+                tamano: (*tamano * 10.0) as u32,
+                color: *color,
+                fondo: *fondo,
+            },
+        }
+    }
+}
+
+enum Viva {
+    Captura(Captura),
+    Av(SesionAv),
+    Imagen(Arc<ImagenCpu>),
+}
+
+/// Estado de una fuente para la interfaz.
+#[derive(Clone)]
+pub struct InfoFuente {
+    pub error: Option<String>,
+    pub aspecto: Option<f32>,
+}
+
+#[derive(Default)]
+struct Fuentes {
+    vivas: HashMap<ClaveFuente, Viva>,
+    errores: HashMap<ClaveFuente, String>,
+}
+
+impl Fuentes {
+    fn origen(&self, c: &ClaveFuente) -> Option<OrigenCapa> {
+        match self.vivas.get(c)? {
+            Viva::Captura(x) => x.ranura.tomar().map(OrigenCapa::Pixel),
+            Viva::Av(x) => x.ranura.tomar().map(OrigenCapa::Pixel),
+            Viva::Imagen(i) => Some(OrigenCapa::Imagen(i.clone())),
+        }
+    }
+
+    fn aspecto(&self, c: &ClaveFuente) -> Option<f32> {
+        match self.vivas.get(c)? {
+            Viva::Captura(x) => x.ranura.aspecto(),
+            Viva::Av(x) => x.ranura.aspecto(),
+            Viva::Imagen(i) => Some(i.ancho as f32 / i.alto.max(1) as f32),
+        }
+    }
+}
+
+type CapasLienzo = Vec<(ClaveFuente, Rect)>;
+
+struct CapaRender {
+    clave: ClaveFuente,
+    horizontal: Rect,
+    vertical: Rect,
+}
+
+struct Escenario {
+    capas: Vec<CapaRender>,
+    ajustes: Ajustes,
+}
+
+struct Encoders {
+    h: Option<EncoderVideo>,
+    v: Option<EncoderVideo>,
+}
+
+/// Estadísticas del motor para la interfaz.
+#[derive(Default)]
+pub struct EstadoMotor {
+    pub fps_real: AtomicU32,
+    pub ms_frame: AtomicU32,
+    pub frames_perdidos: AtomicU64,
+    pub frames: AtomicU64,
+    pub hardware: AtomicBool,
+}
+
+pub struct DestinoVivo {
+    pub destino: Destino,
+    pub stats: Arc<Estadisticas>,
+    id_suscripcion: u64,
+}
+
+pub struct Motor {
+    reloj: Reloj,
+    pub gpu_nombre: String,
+    pub audio: MotorAudio,
+    entrada_mic: Arc<Mutex<EntradaAudio>>,
+    entrada_sistema: Arc<Mutex<EntradaAudio>>,
+    mic: Mutex<Option<SesionAv>>,
+    sistema: Mutex<Option<Captura>>,
+    pub error_mic: Mutex<Option<String>>,
+    pub error_sistema: Mutex<Option<String>>,
+    fuentes: Arc<Mutex<Fuentes>>,
+    escenario: Arc<Mutex<Escenario>>,
+    encoders: Arc<Mutex<Encoders>>,
+    dist_h: Arc<Mutex<Distribuidor>>,
+    dist_v: Arc<Mutex<Distribuidor>>,
+    pub preview_h: Arc<Ranura>,
+    pub preview_v: Arc<Ranura>,
+    pub estado: Arc<EstadoMotor>,
+    pub destinos: Mutex<Vec<DestinoVivo>>,
+    pub grabacion: Mutex<Option<(PathBuf, Arc<EstadoGrabacion>, u64)>>,
+    tx_fuentes: mpsc::Sender<Vec<ClaveFuente>>,
+    detener: Arc<AtomicBool>,
+    hilos: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Motor {
+    pub fn nuevo(ajustes: &Ajustes) -> Result<Motor, String> {
+        let reloj = Reloj::nuevo();
+        let gpu = Arc::new(Gpu::nueva().ok_or("No hay GPU compatible con Metal")?);
+        let gpu_nombre = gpu.nombre();
+        let compositor = Compositor::nuevo(gpu.clone())?;
+        let (audio, entrada_mic, entrada_sistema) = MotorAudio::nuevo(reloj);
+        audio.control.vol_mic.poner(if ajustes.mic_silenciado {
+            0.0
+        } else {
+            ajustes.vol_mic
+        });
+        audio
+            .control
+            .vol_sistema
+            .poner(if ajustes.sistema_silenciado {
+                0.0
+            } else {
+                ajustes.vol_sistema
+            });
+        audio
+            .bitrate_kbps
+            .store(ajustes.audio_kbps, Ordering::Relaxed);
+
+        let fuentes = Arc::new(Mutex::new(Fuentes::default()));
+        let escenario = Arc::new(Mutex::new(Escenario {
+            capas: vec![],
+            ajustes: ajustes.clone(),
+        }));
+        let encoders = Arc::new(Mutex::new(Encoders { h: None, v: None }));
+        let preview_h = Arc::new(Ranura::default());
+        let preview_v = Arc::new(Ranura::default());
+        let estado = Arc::new(EstadoMotor::default());
+        let detener = Arc::new(AtomicBool::new(false));
+
+        let (tx_fuentes, rx_fuentes) = mpsc::channel::<Vec<ClaveFuente>>();
+        let f2 = fuentes.clone();
+        let e2 = escenario.clone();
+        let hilo_fuentes = std::thread::Builder::new()
+            .name("fuentes".into())
+            .spawn(move || hilo_fuentes(rx_fuentes, f2, e2))
+            .map_err(|e| e.to_string())?;
+
+        let (f3, e3, enc3, ph, pv, est3, d3) = (
+            fuentes.clone(),
+            escenario.clone(),
+            encoders.clone(),
+            preview_h.clone(),
+            preview_v.clone(),
+            estado.clone(),
+            detener.clone(),
+        );
+        let hilo_video = std::thread::Builder::new()
+            .name("compositor".into())
+            .spawn(move || hilo_compositor(reloj, compositor, f3, e3, enc3, ph, pv, est3, d3))
+            .map_err(|e| e.to_string())?;
+
+        Ok(Motor {
+            reloj,
+            gpu_nombre,
+            audio,
+            entrada_mic,
+            entrada_sistema,
+            mic: Mutex::new(None),
+            sistema: Mutex::new(None),
+            error_mic: Mutex::new(None),
+            error_sistema: Mutex::new(None),
+            fuentes,
+            escenario,
+            encoders,
+            dist_h: Arc::new(Mutex::new(Distribuidor::nuevo())),
+            dist_v: Arc::new(Mutex::new(Distribuidor::nuevo())),
+            preview_h,
+            preview_v,
+            estado,
+            destinos: Mutex::new(vec![]),
+            grabacion: Mutex::new(None),
+            tx_fuentes,
+            detener,
+            hilos: vec![hilo_fuentes, hilo_video],
+        })
+    }
+
+    pub fn reloj(&self) -> Reloj {
+        self.reloj
+    }
+
+    /// Sincroniza el motor con el proyecto (llamar tras cada cambio). No bloquea.
+    pub fn actualizar(&self, p: &Proyecto) {
+        let mut claves: Vec<ClaveFuente> = Vec::new();
+        let mut vistas = HashSet::new();
+        for e in &p.escenas {
+            for c in &e.capas {
+                let k = ClaveFuente::de(&c.fuente);
+                if vistas.insert(k.clone()) {
+                    claves.push(k);
+                }
+            }
+        }
+        let capas = p
+            .escena()
+            .capas
+            .iter()
+            .filter(|c| c.visible)
+            .map(|c| CapaRender {
+                clave: ClaveFuente::de(&c.fuente),
+                horizontal: c.horizontal,
+                vertical: c.vertical,
+            })
+            .collect();
+        if let Ok(mut e) = self.escenario.lock() {
+            e.capas = capas;
+            e.ajustes = p.ajustes.clone();
+        }
+        let a = &p.ajustes;
+        self.audio
+            .control
+            .vol_mic
+            .poner(if a.mic_silenciado { 0.0 } else { a.vol_mic });
+        self.audio
+            .control
+            .vol_sistema
+            .poner(if a.sistema_silenciado {
+                0.0
+            } else {
+                a.vol_sistema
+            });
+        let _ = self.tx_fuentes.send(claves);
+    }
+
+    pub fn info_fuente(&self, f: &Fuente) -> InfoFuente {
+        let k = ClaveFuente::de(f);
+        let g = self.fuentes.lock().unwrap();
+        InfoFuente {
+            error: g.errores.get(&k).cloned(),
+            aspecto: g.aspecto(&k),
+        }
+    }
+
+    /// Enciende o apaga el micrófono (o cambia de dispositivo).
+    pub fn poner_microfono(&self, activo: bool, id: Option<&str>) {
+        let mut g = self.mic.lock().unwrap();
+        *g = None;
+        *self.error_mic.lock().unwrap() = None;
+        if activo {
+            match SesionAv::microfono(id, self.entrada_mic.clone()) {
+                Ok(s) => *g = Some(s),
+                Err(e) => {
+                    log::warn!("Micrófono: {e}");
+                    *self.error_mic.lock().unwrap() = Some(e);
+                }
+            }
+        }
+    }
+
+    pub fn nombre_microfono(&self) -> Option<String> {
+        self.mic.lock().unwrap().as_ref().map(|m| m.nombre.clone())
+    }
+
+    /// Audio del sistema vía ScreenCaptureKit (bloquea un momento: llamar fuera del hilo principal).
+    pub fn poner_audio_sistema(&self, activo: bool) {
+        let mut g = self.sistema.lock().unwrap();
+        *g = None;
+        *self.error_sistema.lock().unwrap() = None;
+        if activo {
+            match Captura::audio_sistema(self.entrada_sistema.clone()) {
+                Ok(c) => *g = Some(c),
+                Err(e) => {
+                    log::warn!("Audio del sistema: {e}");
+                    *self.error_sistema.lock().unwrap() = Some(e);
+                }
+            }
+        }
+    }
+
+    pub fn audio_sistema_activo(&self) -> bool {
+        self.sistema.lock().unwrap().is_some()
+    }
+
+    fn salida_audio(&self) {
+        let h = self.dist_h.clone();
+        let v = self.dist_v.clone();
+        let f: Arc<dyn Fn(Paquete) + Send + Sync> = Arc::new(move |p: Paquete| {
+            if let Ok(mut d) = v.lock() {
+                if d.cantidad() > 0 {
+                    d.enviar(p.clone());
+                }
+            }
+            if let Ok(mut d) = h.lock() {
+                d.enviar(p);
+            }
+        });
+        *self.audio.salida.lock().unwrap() = Some(f);
+    }
+
+    /// Crea o destruye encoders según las salidas activas.
+    fn ajustar_encoders(&self) {
+        let necesita_h = self.dist_h.lock().unwrap().cantidad() > 0;
+        let necesita_v = self.dist_v.lock().unwrap().cantidad() > 0;
+        let a = self.escenario.lock().unwrap().ajustes.clone();
+        let mut enc = self.encoders.lock().unwrap();
+        if necesita_h && enc.h.is_none() {
+            let d = self.dist_h.clone();
+            match EncoderVideo::nuevo(
+                a.ancho,
+                a.alto,
+                a.fps,
+                a.bitrate_kbps,
+                Arc::new(move |p| {
+                    if let Ok(mut d) = d.lock() {
+                        d.enviar(p)
+                    }
+                }),
+            ) {
+                Ok(e) => {
+                    self.estado.hardware.store(e.hardware, Ordering::Relaxed);
+                    enc.h = Some(e);
+                }
+                Err(e) => log::error!("{e}"),
+            }
+        } else if !necesita_h {
+            enc.h = None;
+        }
+        if necesita_v && enc.v.is_none() {
+            let (w, h) = vertical(&a);
+            let d = self.dist_v.clone();
+            match EncoderVideo::nuevo(
+                w,
+                h,
+                a.fps,
+                a.bitrate_vertical_kbps,
+                Arc::new(move |p| {
+                    if let Ok(mut d) = d.lock() {
+                        d.enviar(p)
+                    }
+                }),
+            ) {
+                Ok(e) => enc.v = Some(e),
+                Err(e) => log::error!("{e}"),
+            }
+        } else if !necesita_v {
+            enc.v = None;
+        }
+        let algo = enc.h.is_some() || enc.v.is_some();
+        drop(enc);
+        if algo {
+            self.audio
+                .bitrate_kbps
+                .store(a.audio_kbps, Ordering::Relaxed);
+            self.salida_audio();
+        } else {
+            *self.audio.salida.lock().unwrap() = None;
+        }
+    }
+
+    /// Empieza a transmitir a los destinos dados (con su clave ya leída del Llavero).
+    pub fn iniciar_transmision(&self, destinos: Vec<(Destino, String)>) {
+        let mut vivos = self.destinos.lock().unwrap();
+        for (d, clave) in destinos {
+            if vivos.iter().any(|v| v.destino.id == d.id) {
+                continue;
+            }
+            let dist = match d.lienzo {
+                Lienzo::Horizontal => &self.dist_h,
+                Lienzo::Vertical => &self.dist_v,
+            };
+            let sus = dist.lock().unwrap().suscribir();
+            let stats = Arc::new(Estadisticas::default());
+            publisher::iniciar(
+                ParametrosDestino {
+                    nombre: d.nombre.clone(),
+                    url: d.url.clone(),
+                    clave,
+                },
+                sus.rx,
+                stats.clone(),
+            );
+            vivos.push(DestinoVivo {
+                destino: d,
+                stats,
+                id_suscripcion: sus.id,
+            });
+        }
+        drop(vivos);
+        self.ajustar_encoders();
+    }
+
+    pub fn detener_transmision(&self) {
+        let vivos: Vec<DestinoVivo> = std::mem::take(&mut *self.destinos.lock().unwrap());
+        for v in vivos {
+            v.stats.detener.store(true, Ordering::Relaxed);
+            let dist = match v.destino.lienzo {
+                Lienzo::Horizontal => &self.dist_h,
+                Lienzo::Vertical => &self.dist_v,
+            };
+            dist.lock().unwrap().quitar(v.id_suscripcion);
+        }
+        self.ajustar_encoders();
+    }
+
+    pub fn transmitiendo(&self) -> bool {
+        !self.destinos.lock().unwrap().is_empty()
+    }
+
+    pub fn iniciar_grabacion(&self, ruta: PathBuf) {
+        let mut g = self.grabacion.lock().unwrap();
+        if g.is_some() {
+            return;
+        }
+        let sus = self.dist_h.lock().unwrap().suscribir();
+        let estado = Arc::new(EstadoGrabacion::default());
+        recorder::iniciar(ruta.clone(), sus.rx, estado.clone());
+        *g = Some((ruta, estado, sus.id));
+        drop(g);
+        self.ajustar_encoders();
+    }
+
+    pub fn detener_grabacion(&self) -> Option<PathBuf> {
+        let g = self.grabacion.lock().unwrap().take();
+        let r = g.map(|(ruta, estado, id)| {
+            estado.detener.store(true, Ordering::Relaxed);
+            self.dist_h.lock().unwrap().quitar(id);
+            ruta
+        });
+        self.ajustar_encoders();
+        r
+    }
+
+    pub fn grabando(&self) -> bool {
+        self.grabacion.lock().unwrap().is_some()
+    }
+}
+
+impl Drop for Motor {
+    fn drop(&mut self) {
+        self.detener_transmision();
+        self.detener_grabacion();
+        self.detener.store(true, Ordering::Relaxed);
+        for h in self.hilos.drain(..) {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Tamaño del lienzo vertical: el alto horizontal pasa a ser el ancho (1080×1920 para 1080p).
+pub fn vertical(a: &Ajustes) -> (u32, u32) {
+    let w = a.alto & !1;
+    let h = ((a.alto as u64 * 16 / 9) as u32) & !1;
+    (w, h)
+}
+
+fn hilo_fuentes(
+    rx: mpsc::Receiver<Vec<ClaveFuente>>,
+    fuentes: Arc<Mutex<Fuentes>>,
+    escenario: Arc<Mutex<Escenario>>,
+) {
+    while let Ok(mut claves) = rx.recv() {
+        // Quedarse solo con el pedido más reciente.
+        while let Ok(c) = rx.try_recv() {
+            claves = c;
+        }
+        let fps = escenario.lock().map(|e| e.ajustes.fps).unwrap_or(30);
+        let deseadas: HashSet<ClaveFuente> = claves.iter().cloned().collect();
+        // Detener las que sobran (fuera del lock: detener puede tardar).
+        let sobran: Vec<Viva> = {
+            let mut g = fuentes.lock().unwrap();
+            let quitar: Vec<ClaveFuente> = g
+                .vivas
+                .keys()
+                .filter(|k| !deseadas.contains(*k))
+                .cloned()
+                .collect();
+            g.errores.retain(|k, _| deseadas.contains(k));
+            quitar.iter().filter_map(|k| g.vivas.remove(k)).collect()
+        };
+        drop(sobran);
+        for k in claves {
+            let ya = fuentes.lock().unwrap().vivas.contains_key(&k);
+            if ya {
+                continue;
+            }
+            let r: Result<Viva, String> = match &k {
+                ClaveFuente::Pantalla(id) => Captura::pantalla(*id, fps).map(Viva::Captura),
+                ClaveFuente::Ventana(id) => Captura::ventana(*id, fps).map(Viva::Captura),
+                ClaveFuente::Camara(id) => SesionAv::camara(id).map(Viva::Av),
+                ClaveFuente::Imagen(ruta) => {
+                    texturas::cargar_imagen(ruta).map(|i| Viva::Imagen(Arc::new(i)))
+                }
+                ClaveFuente::Texto {
+                    texto,
+                    tamano,
+                    color,
+                    fondo,
+                } => texturas::renderizar_texto(texto, *tamano as f32 / 10.0, *color, *fondo)
+                    .map(|i| Viva::Imagen(Arc::new(i))),
+            };
+            let mut g = fuentes.lock().unwrap();
+            match r {
+                Ok(v) => {
+                    g.errores.remove(&k);
+                    g.vivas.insert(k, v);
+                }
+                Err(e) => {
+                    log::warn!("Fuente {k:?}: {e}");
+                    g.errores.insert(k, e);
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hilo_compositor(
+    reloj: Reloj,
+    mut compositor: Compositor,
+    fuentes: Arc<Mutex<Fuentes>>,
+    escenario: Arc<Mutex<Escenario>>,
+    encoders: Arc<Mutex<Encoders>>,
+    preview_h: Arc<Ranura>,
+    preview_v: Arc<Ranura>,
+    estado: Arc<EstadoMotor>,
+    detener: Arc<AtomicBool>,
+) {
+    let mut lienzos: Option<(u32, u32, u32, LienzoGpu, LienzoGpu)> = None;
+    let mut ritmo = RitmoFijo::nuevo(30);
+    let mut t0 = reloj.ahora_us();
+    let mut n: u64 = 0;
+    let mut contador_seg = (reloj.ahora_us(), 0u32);
+    while !detener.load(Ordering::Relaxed) {
+        let (ajustes, capas_h, capas_v): (Ajustes, CapasLienzo, CapasLienzo) = {
+            let e = escenario.lock().unwrap();
+            (
+                e.ajustes.clone(),
+                e.capas
+                    .iter()
+                    .map(|c| (c.clave.clone(), c.horizontal))
+                    .collect(),
+                e.capas
+                    .iter()
+                    .map(|c| (c.clave.clone(), c.vertical))
+                    .collect(),
+            )
+        };
+        if ritmo.fps != ajustes.fps.max(1) {
+            ritmo = RitmoFijo::nuevo(ajustes.fps.max(1));
+            t0 = reloj.ahora_us();
+            n = 0;
+        }
+        let necesita = match &lienzos {
+            Some((w, h, _, _, _)) => *w != ajustes.ancho || *h != ajustes.alto,
+            None => true,
+        };
+        if necesita {
+            let (vw, vh) = vertical(&ajustes);
+            match (
+                compositor.nuevo_lienzo(ajustes.ancho as usize, ajustes.alto as usize),
+                compositor.nuevo_lienzo(vw as usize, vh as usize),
+            ) {
+                (Ok(h), Ok(v)) => lienzos = Some((ajustes.ancho, ajustes.alto, ajustes.fps, h, v)),
+                (Err(e), _) | (_, Err(e)) => {
+                    log::error!("Lienzo: {e}");
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+            }
+        }
+        let Some((_, _, _, lh, lv)) = &lienzos else {
+            continue;
+        };
+
+        // Ritmo fijo: esperar al instante del frame n.
+        let objetivo = t0 + ritmo.us_frame(n);
+        let ahora = reloj.ahora_us();
+        if ahora < objetivo {
+            std::thread::sleep(Duration::from_micros((objetivo - ahora) as u64));
+        } else if ahora - objetivo > 2 * ritmo.periodo_us() {
+            // Atrasados: saltar frames en vez de acumular retraso.
+            let nuevo_n = ((ahora - t0) / ritmo.periodo_us().max(1)) as u64;
+            estado
+                .frames_perdidos
+                .fetch_add(nuevo_n.saturating_sub(n), Ordering::Relaxed);
+            n = nuevo_n;
+            continue;
+        }
+        let inicio = reloj.ahora_us();
+
+        let dibujar = |capas: &[(ClaveFuente, Rect)], lienzo: &LienzoGpu| -> Vec<CapaDibujo> {
+            let g = fuentes.lock().unwrap();
+            let aspecto_lienzo = lienzo.ancho as f32 / lienzo.alto.max(1) as f32;
+            capas
+                .iter()
+                .filter_map(|(k, r)| {
+                    let origen = g.origen(k)?;
+                    let a = g.aspecto(k).unwrap_or(aspecto_lienzo);
+                    let r = r.ajustar(a, aspecto_lienzo);
+                    Some(CapaDibujo {
+                        origen,
+                        rect: [r.x, r.y, r.w, r.h],
+                    })
+                })
+                .collect()
+        };
+
+        let pts = objetivo;
+        let dur = ritmo.periodo_us();
+        let ch = dibujar(&capas_h, lh);
+        if let Some(pb) = compositor.componer(lh, &ch) {
+            if let Some(e) = encoders.lock().unwrap().h.as_mut() {
+                e.codificar(&pb, pts, dur);
+            }
+            preview_h.poner(pb);
+        }
+        let con_v = ajustes.vertical_activo || encoders.lock().unwrap().v.is_some();
+        if con_v {
+            let cv = dibujar(&capas_v, lv);
+            if let Some(pb) = compositor.componer(lv, &cv) {
+                if let Some(e) = encoders.lock().unwrap().v.as_mut() {
+                    e.codificar(&pb, pts, dur);
+                }
+                preview_v.poner(pb);
+            }
+        }
+        let fin = reloj.ahora_us();
+        estado
+            .ms_frame
+            .store(((fin - inicio) / 1000) as u32, Ordering::Relaxed);
+        estado.frames.fetch_add(1, Ordering::Relaxed);
+        contador_seg.1 += 1;
+        if fin - contador_seg.0 >= 1_000_000 {
+            estado.fps_real.store(contador_seg.1, Ordering::Relaxed);
+            contador_seg = (fin, 0);
+        }
+        n += 1;
+    }
+}
+
+// La interfaz comparte el motor entre hilos.
+const _: () = {
+    const fn es_send_sync<T: Send + Sync>() {}
+    es_send_sync::<Motor>()
+};

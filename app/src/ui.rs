@@ -1,147 +1,1346 @@
-//! Ventana principal (etapa 0): nombre, versión, estado del actualizador y "Copiar diagnóstico".
+//! Estado de la interfaz y acciones (sin dibujar: eso está en vista.rs).
 
-use crate::updater::{Actualizador, Estado};
-use gpui::{div, prelude::*, px, rgb, ClipboardItem, Context, FontWeight, SharedString, Window};
+use crate::almacen;
+use crate::updater::{Actualizador, Estado as EstadoUpd};
+use gpui::{Bounds, ClipboardItem, Context, Pixels, Point};
+use obs_core::proyecto::{Destino, Esquina, Fuente, Lienzo, Proyecto, Rect, Tema};
+use obs_core::publisher::EstadoDestino;
+use platform_macos::camara::{self, InfoDispositivo};
+use platform_macos::dialogos::{self, Campo};
+use platform_macos::pantalla::{self, InfoPantalla, InfoVentana};
+use platform_macos::permisos::{self, Permiso};
+use platform_macos::{llavero, Motor};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const FONDO: u32 = 0x16161a;
-const TEXTO: u32 = 0xf2f2f2;
-const TENUE: u32 = 0x8a8a94;
-const ACENTO: u32 = 0x7c5cff;
-
-pub struct VentanaPrincipal {
-    actualizador: Arc<Actualizador>,
-    estado: Estado,
-    copiado: bool,
+/// Diálogos y tareas en curso cuyo resultado llega por un canal.
+pub enum Pendiente {
+    ListaPantallas(Receiver<Result<Vec<InfoPantalla>, String>>),
+    ListaVentanas(Receiver<Result<Vec<InfoVentana>, String>>),
+    ElegirPantalla(Vec<InfoPantalla>, Receiver<Option<usize>>),
+    ElegirVentana(Vec<InfoVentana>, Receiver<Option<usize>>),
+    ElegirCamara(Vec<InfoDispositivo>, Receiver<Option<usize>>),
+    ElegirMicrofono(Vec<InfoDispositivo>, Receiver<Option<usize>>),
+    Texto(Option<u64>, Receiver<Option<Vec<String>>>),
+    PresetDestino(Receiver<Option<usize>>),
+    FormDestino(Option<u64>, Lienzo, Receiver<Option<Vec<String>>>),
+    BorrarDestino(u64, Receiver<bool>),
+    RenombrarEscena(usize, Receiver<Option<Vec<String>>>),
+    BorrarEscena(usize, Receiver<bool>),
+    RenombrarCapa(u64, Receiver<Option<Vec<String>>>),
 }
 
-impl VentanaPrincipal {
+/// Plataformas sugeridas al agregar un destino.
+pub const PRESETS: &[(&str, &str, Lienzo)] = &[
+    ("Twitch", "rtmp://live.twitch.tv/app", Lienzo::Horizontal),
+    (
+        "YouTube",
+        "rtmp://a.rtmp.youtube.com/live2",
+        Lienzo::Horizontal,
+    ),
+    (
+        "YouTube Shorts (vertical)",
+        "rtmp://a.rtmp.youtube.com/live2",
+        Lienzo::Vertical,
+    ),
+    (
+        "Kick",
+        "rtmps://fa723fc1b171.global-contribute.live-video.net/app",
+        Lienzo::Horizontal,
+    ),
+    (
+        "Facebook",
+        "rtmps://live-api-s.facebook.com:443/rtmp/",
+        Lienzo::Horizontal,
+    ),
+    ("TikTok (vertical)", "", Lienzo::Vertical),
+    ("Otro servidor (16:9)", "", Lienzo::Horizontal),
+    ("Otro servidor vertical (9:16)", "", Lienzo::Vertical),
+];
+
+#[derive(Clone, Copy)]
+pub enum ModoArrastre {
+    Mover,
+    Escalar,
+}
+
+#[derive(Clone, Copy)]
+pub struct Arrastre {
+    pub capa: u64,
+    pub lienzo: Lienzo,
+    pub modo: ModoArrastre,
+    pub inicio: Point<Pixels>,
+    pub rect_inicial: Rect,
+}
+
+pub struct Estudio {
+    pub proyecto: Proyecto,
+    pub motor: Option<Arc<Motor>>,
+    pub error_motor: Option<String>,
+    pub actualizador: Arc<Actualizador>,
+    pub estado_upd: EstadoUpd,
+    pub seleccion: Option<u64>,
+    pub arrastre: Option<Arrastre>,
+    /// Posición de elementos medidos en el último frame (preview, barras de volumen).
+    pub medidas: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+    pub pendientes: Vec<Pendiente>,
+    sucio: Option<Instant>,
+    pub aviso: Option<(String, Instant)>,
+    pub inicio_vivo: Option<Instant>,
+    pub inicio_grabacion: Option<Instant>,
+    pub ultima_grabacion: Option<std::path::PathBuf>,
+    pub permiso_pantalla: Permiso,
+    frames_vistos: (u64, u64),
+}
+
+impl Estudio {
     pub fn new(actualizador: Arc<Actualizador>, cx: &mut Context<Self>) -> Self {
-        // Refresca el estado del actualizador cada segundo.
+        let proyecto = almacen::cargar();
+        let (motor, error_motor) = match Motor::nuevo(&proyecto.ajustes) {
+            Ok(m) => (Some(Arc::new(m)), None),
+            Err(e) => {
+                log::error!("Motor: {e}");
+                (None, Some(e))
+            }
+        };
+        let permiso_pantalla = permisos::pantalla();
+        log::info!(
+            "Permisos — pantalla: {}, cámara: {}, micrófono: {}",
+            permiso_pantalla.texto(),
+            permisos::camara().texto(),
+            permisos::microfono().texto()
+        );
+        if let Some(m) = &motor {
+            m.actualizar(&proyecto);
+            iniciar_audio(
+                m.clone(),
+                proyecto.ajustes.mic_id.clone(),
+                permiso_pantalla == Permiso::Concedido,
+            );
+        }
+
+        // Pulso de la interfaz: diálogos, preview, guardado y estado (~60 Hz).
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            let seguir = this.update(cx, |v, cx| {
-                let nuevo = v.actualizador.estado();
-                if format!("{nuevo:?}") != format!("{:?}", v.estado) {
-                    v.estado = nuevo;
-                    cx.notify();
-                }
-            });
-            if seguir.is_err() {
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
+            if this.update(cx, |v, cx| v.pulso(cx)).is_err() {
                 break;
             }
         })
         .detach();
-        let estado = actualizador.estado();
-        VentanaPrincipal {
+
+        let estado_upd = actualizador.estado();
+        Estudio {
+            proyecto,
+            motor,
+            error_motor,
             actualizador,
-            estado,
-            copiado: false,
+            estado_upd,
+            seleccion: None,
+            arrastre: None,
+            medidas: Rc::new(RefCell::new(HashMap::new())),
+            pendientes: Vec::new(),
+            sucio: None,
+            aviso: None,
+            inicio_vivo: None,
+            inicio_grabacion: None,
+            ultima_grabacion: None,
+            permiso_pantalla,
+            frames_vistos: (0, 0),
         }
     }
 
-    fn boton(
-        id: &'static str,
-        texto: impl Into<SharedString>,
-        color: u32,
-    ) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(id)
-            .px_4()
-            .py_2()
-            .rounded_md()
-            .bg(rgb(color))
-            .text_color(rgb(0xffffff))
-            .cursor_pointer()
-            .hover(|s| s.opacity(0.85))
-            .child(texto.into())
+    pub fn cerrar(&mut self) {
+        if let Some(m) = &self.motor {
+            m.detener_transmision();
+            m.detener_grabacion();
+        }
+        almacen::guardar(&self.proyecto);
+    }
+
+    pub fn avisar(&mut self, texto: impl Into<String>) {
+        self.aviso = Some((texto.into(), Instant::now()));
+    }
+
+    /// Marca el proyecto como cambiado: el motor se actualiza ya y se guarda en disco poco después.
+    pub fn cambio(&mut self, cx: &mut Context<Self>) {
+        if let Some(m) = &self.motor {
+            m.actualizar(&self.proyecto);
+        }
+        self.sucio = Some(Instant::now());
+        cx.notify();
+    }
+
+    fn pulso(&mut self, cx: &mut Context<Self>) {
+        let mut redibujar = false;
+        // Preview nueva.
+        if let Some(m) = &self.motor {
+            let f = (
+                m.preview_h.frames.load(Ordering::Relaxed),
+                m.preview_v.frames.load(Ordering::Relaxed),
+            );
+            if f != self.frames_vistos {
+                self.frames_vistos = f;
+                redibujar = true;
+            }
+        }
+        // Actualizador.
+        let e = self.actualizador.estado();
+        if format!("{e:?}") != format!("{:?}", self.estado_upd) {
+            self.estado_upd = e;
+            redibujar = true;
+        }
+        // Guardado diferido.
+        if let Some(t) = self.sucio {
+            if t.elapsed() > Duration::from_millis(800) {
+                almacen::guardar(&self.proyecto);
+                self.sucio = None;
+            }
+        }
+        if let Some((_, t)) = &self.aviso {
+            if t.elapsed() > Duration::from_secs(5) {
+                self.aviso = None;
+                redibujar = true;
+            }
+        }
+        if self.atender_pendientes(cx) {
+            redibujar = true;
+        }
+        if redibujar {
+            cx.notify();
+        }
+    }
+
+    // ---------- Diálogos ----------
+
+    fn atender_pendientes(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut hubo = false;
+        let pendientes = std::mem::take(&mut self.pendientes);
+        for p in pendientes {
+            match self.atender(p, cx) {
+                Some(p) => self.pendientes.push(p),
+                None => hubo = true,
+            }
+        }
+        hubo
+    }
+
+    /// Devuelve el pendiente si todavía no terminó.
+    fn atender(&mut self, p: Pendiente, cx: &mut Context<Self>) -> Option<Pendiente> {
+        macro_rules! recibir {
+            ($rx:expr, $p:expr) => {
+                match $rx.try_recv() {
+                    Ok(v) => v,
+                    Err(TryRecvError::Empty) => return Some($p),
+                    Err(TryRecvError::Disconnected) => return None,
+                }
+            };
+        }
+        match p {
+            Pendiente::ListaPantallas(rx) => {
+                let r = match rx.try_recv() {
+                    Ok(r) => r,
+                    Err(TryRecvError::Empty) => return Some(Pendiente::ListaPantallas(rx)),
+                    Err(_) => return None,
+                };
+                match r {
+                    Ok(l) if l.len() == 1 => self.agregar_pantalla(&l[0], cx),
+                    Ok(l) if !l.is_empty() => {
+                        let ops = l.iter().map(|p| p.nombre.clone()).collect();
+                        let rx = dialogos::elegir(
+                            "Agregar pantalla",
+                            "¿Qué pantalla quieres capturar?",
+                            ops,
+                            "Agregar",
+                        );
+                        self.pendientes.push(Pendiente::ElegirPantalla(l, rx));
+                    }
+                    Ok(_) => self.avisar("No se encontraron pantallas"),
+                    Err(e) => self.error_captura(&e),
+                }
+                None
+            }
+            Pendiente::ListaVentanas(rx) => {
+                let r = match rx.try_recv() {
+                    Ok(r) => r,
+                    Err(TryRecvError::Empty) => return Some(Pendiente::ListaVentanas(rx)),
+                    Err(_) => return None,
+                };
+                match r {
+                    Ok(l) if !l.is_empty() => {
+                        let ops = l
+                            .iter()
+                            .map(|v| {
+                                if v.titulo.is_empty() {
+                                    v.app.clone()
+                                } else {
+                                    format!("{} — {}", v.app, v.titulo)
+                                }
+                            })
+                            .collect();
+                        let rx = dialogos::elegir(
+                            "Agregar ventana",
+                            "¿Qué ventana quieres capturar?",
+                            ops,
+                            "Agregar",
+                        );
+                        self.pendientes.push(Pendiente::ElegirVentana(l, rx));
+                    }
+                    Ok(_) => self.avisar("No hay ventanas abiertas para capturar"),
+                    Err(e) => self.error_captura(&e),
+                }
+                None
+            }
+            Pendiente::ElegirPantalla(l, rx) => {
+                let r = recibir!(rx, Pendiente::ElegirPantalla(l, rx));
+                if let Some(i) = r {
+                    let p = l[i].clone();
+                    self.agregar_pantalla(&p, cx);
+                }
+                None
+            }
+            Pendiente::ElegirVentana(l, rx) => {
+                let r = recibir!(rx, Pendiente::ElegirVentana(l, rx));
+                if let Some(i) = r {
+                    let v = &l[i];
+                    let nombre = if v.titulo.is_empty() {
+                        v.app.clone()
+                    } else {
+                        v.titulo.clone()
+                    };
+                    let aspecto = v.ancho as f32 / v.alto.max(1) as f32;
+                    self.agregar_capa(
+                        nombre.clone(),
+                        Fuente::Ventana {
+                            window_id: v.id,
+                            nombre,
+                        },
+                        Rect::COMPLETO,
+                        Rect {
+                            x: 0.0,
+                            y: 0.0,
+                            w: 1.0,
+                            h: 0.5,
+                        },
+                        aspecto,
+                        cx,
+                    );
+                }
+                None
+            }
+            Pendiente::ElegirCamara(l, rx) => {
+                let r = recibir!(rx, Pendiente::ElegirCamara(l, rx));
+                if let Some(i) = r {
+                    let d = l[i].clone();
+                    let h = Rect::esquina(Esquina::InfDer, 0.26, 16.0 / 9.0, 16.0 / 9.0);
+                    self.agregar_capa(
+                        d.nombre.clone(),
+                        Fuente::Camara {
+                            device_id: d.id,
+                            nombre: d.nombre,
+                        },
+                        h,
+                        Rect {
+                            x: 0.0,
+                            y: 0.5,
+                            w: 1.0,
+                            h: 0.5,
+                        },
+                        16.0 / 9.0,
+                        cx,
+                    );
+                }
+                None
+            }
+            Pendiente::ElegirMicrofono(l, rx) => {
+                let r = recibir!(rx, Pendiente::ElegirMicrofono(l, rx));
+                if let Some(i) = r {
+                    let d = l[i].clone();
+                    self.proyecto.ajustes.mic_id = Some(d.id.clone());
+                    if let Some(m) = self.motor.clone() {
+                        std::thread::spawn(move || m.poner_microfono(true, Some(&d.id)));
+                    }
+                    self.avisar(format!("Micrófono: {}", d.nombre));
+                    self.cambio(cx);
+                }
+                None
+            }
+            Pendiente::Texto(id, rx) => {
+                let r = recibir!(rx, Pendiente::Texto(id, rx));
+                if let Some(v) = r {
+                    self.aplicar_texto(id, &v, cx);
+                }
+                None
+            }
+            Pendiente::PresetDestino(rx) => {
+                let r = recibir!(rx, Pendiente::PresetDestino(rx));
+                if let Some(i) = r {
+                    let (nombre, url, lienzo) = PRESETS[i];
+                    let nombre = nombre.split(" (").next().unwrap_or(nombre).to_string();
+                    let rx = dialogos::pedir(
+                        "Nuevo destino",
+                        "La clave se guarda en el Llavero de macOS, nunca en archivos.",
+                        vec![
+                            Campo::texto("Nombre", &nombre, "Twitch"),
+                            Campo::texto("Servidor (URL)", url, "rtmp://servidor/app"),
+                            Campo::secreto("Clave de transmisión", ""),
+                        ],
+                        "Agregar",
+                    );
+                    self.pendientes
+                        .push(Pendiente::FormDestino(None, lienzo, rx));
+                }
+                None
+            }
+            Pendiente::FormDestino(id, lienzo, rx) => {
+                let r = recibir!(rx, Pendiente::FormDestino(id, lienzo, rx));
+                if let Some(v) = r {
+                    self.guardar_destino(id, lienzo, &v, cx);
+                }
+                None
+            }
+            Pendiente::BorrarDestino(id, rx) => {
+                let r = recibir!(rx, Pendiente::BorrarDestino(id, rx));
+                if r {
+                    self.proyecto.destinos.retain(|d| d.id != id);
+                    llavero::borrar(id);
+                    self.cambio(cx);
+                }
+                None
+            }
+            Pendiente::RenombrarEscena(i, rx) => {
+                let r = recibir!(rx, Pendiente::RenombrarEscena(i, rx));
+                if let Some(v) = r {
+                    let n = v[0].trim();
+                    if let (false, Some(e)) = (n.is_empty(), self.proyecto.escenas.get_mut(i)) {
+                        e.nombre = n.to_string();
+                        self.cambio(cx);
+                    }
+                }
+                None
+            }
+            Pendiente::BorrarEscena(i, rx) => {
+                let r = recibir!(rx, Pendiente::BorrarEscena(i, rx));
+                if r {
+                    self.proyecto.quitar_escena(i);
+                    self.seleccion = None;
+                    self.cambio(cx);
+                }
+                None
+            }
+            Pendiente::RenombrarCapa(id, rx) => {
+                let r = recibir!(rx, Pendiente::RenombrarCapa(id, rx));
+                if let Some(v) = r {
+                    let n = v[0].trim().to_string();
+                    if let (false, Some(c)) = (n.is_empty(), self.proyecto.capa_mut(id)) {
+                        c.nombre = n;
+                        self.cambio(cx);
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    fn error_captura(&mut self, e: &str) {
+        log::warn!("Captura: {e}");
+        if permisos::pantalla() != Permiso::Concedido {
+            self.permiso_pantalla = permisos::pantalla();
+            self.avisar("Falta el permiso de grabación de pantalla");
+        } else {
+            self.avisar(format!("No se pudo listar: {e}"));
+        }
+    }
+
+    // ---------- Fuentes ----------
+
+    fn agregar_capa(
+        &mut self,
+        nombre: String,
+        fuente: Fuente,
+        h: Rect,
+        v: Rect,
+        _aspecto: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.proyecto.agregar_capa(nombre, fuente, h, v);
+        self.seleccion = Some(id);
+        self.cambio(cx);
+    }
+
+    fn agregar_pantalla(&mut self, p: &InfoPantalla, cx: &mut Context<Self>) {
+        self.agregar_capa(
+            p.nombre.clone(),
+            Fuente::Pantalla {
+                display_id: p.id,
+                nombre: p.nombre.clone(),
+            },
+            Rect::COMPLETO,
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 0.5,
+            },
+            p.ancho as f32 / p.alto.max(1) as f32,
+            cx,
+        );
+    }
+
+    pub fn pedir_pantalla(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(pantalla::listar_pantallas());
+        });
+        self.pendientes.push(Pendiente::ListaPantallas(rx));
+    }
+
+    pub fn pedir_ventana(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(pantalla::listar_ventanas());
+        });
+        self.pendientes.push(Pendiente::ListaVentanas(rx));
+    }
+
+    pub fn pedir_camara(&mut self) {
+        match permisos::camara() {
+            Permiso::Denegado => {
+                self.avisar("Sin permiso de cámara: actívalo en Ajustes del Sistema");
+                permisos::abrir_ajustes(permisos::AJUSTES_CAMARA);
+                return;
+            }
+            Permiso::SinPreguntar => {
+                permisos::pedir_av(false, |ok| log::info!("Permiso de cámara: {ok}"))
+            }
+            Permiso::Concedido => {}
+        }
+        let l = camara::listar_camaras();
+        if l.is_empty() {
+            self.avisar("No se encontró ninguna cámara");
+            return;
+        }
+        let ops = l.iter().map(|d| d.nombre.clone()).collect();
+        let rx = dialogos::elegir(
+            "Agregar cámara",
+            "¿Qué cámara quieres usar?",
+            ops,
+            "Agregar",
+        );
+        self.pendientes.push(Pendiente::ElegirCamara(l, rx));
+    }
+
+    pub fn pedir_microfono(&mut self) {
+        let l = camara::listar_microfonos();
+        if l.is_empty() {
+            self.avisar("No se encontró ningún micrófono");
+            return;
+        }
+        let ops = l.iter().map(|d| d.nombre.clone()).collect();
+        let rx = dialogos::elegir("Micrófono", "¿Qué micrófono quieres usar?", ops, "Usar");
+        self.pendientes.push(Pendiente::ElegirMicrofono(l, rx));
+    }
+
+    pub fn pedir_imagen(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Agregar imagen".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(rutas))) = rx.await {
+                if let Some(r) = rutas.into_iter().next() {
+                    let _ = this.update(cx, |v, cx| {
+                        let nombre = r
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or("Imagen".into());
+                        v.agregar_capa(
+                            nombre,
+                            Fuente::Imagen {
+                                ruta: r.to_string_lossy().to_string(),
+                            },
+                            Rect {
+                                x: 0.3,
+                                y: 0.25,
+                                w: 0.4,
+                                h: 0.5,
+                            },
+                            Rect {
+                                x: 0.1,
+                                y: 0.35,
+                                w: 0.8,
+                                h: 0.3,
+                            },
+                            1.0,
+                            cx,
+                        );
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Nuevo texto (`id` = None) o edición de uno existente.
+    pub fn pedir_texto(&mut self, id: Option<u64>) {
+        let actual = id
+            .and_then(|i| self.proyecto.escena().capas.iter().find(|c| c.id == i))
+            .and_then(|c| match &c.fuente {
+                Fuente::Texto {
+                    texto,
+                    tamano,
+                    color,
+                    fondo,
+                } => Some((texto.clone(), *tamano, *color, *fondo)),
+                _ => None,
+            })
+            .unwrap_or(("¡Hola!".into(), 64.0, 0xFFFF_FFFF, None));
+        let hex = |c: u32| format!("#{:06X}", c >> 8);
+        let rx = dialogos::pedir(
+            if id.is_some() {
+                "Editar texto"
+            } else {
+                "Agregar texto"
+            },
+            "Colores en hexadecimal (#RRGGBB). Deja el fondo vacío para que sea transparente.",
+            vec![
+                Campo::texto(
+                    "Texto (usa \\n para otra línea)",
+                    &actual.0.replace('\n', "\\n"),
+                    "¡Hola!",
+                ),
+                Campo::texto("Tamaño", &format!("{}", actual.1 as u32), "64"),
+                Campo::texto("Color", &hex(actual.2), "#FFFFFF"),
+                Campo::texto("Fondo", &actual.3.map(hex).unwrap_or_default(), "#000000"),
+            ],
+            if id.is_some() { "Guardar" } else { "Agregar" },
+        );
+        self.pendientes.push(Pendiente::Texto(id, rx));
+    }
+
+    fn aplicar_texto(&mut self, id: Option<u64>, v: &[String], cx: &mut Context<Self>) {
+        let texto = v[0].replace("\\n", "\n");
+        let tamano = v[1].trim().parse::<f32>().unwrap_or(64.0).clamp(8.0, 400.0);
+        let color = parse_color(&v[2]).unwrap_or(0xFFFF_FFFF);
+        let fondo = parse_color(&v[3]);
+        let fuente = Fuente::Texto {
+            texto: texto.clone(),
+            tamano,
+            color,
+            fondo,
+        };
+        match id {
+            Some(i) => {
+                if let Some(c) = self.proyecto.capa_mut(i) {
+                    c.fuente = fuente;
+                    c.nombre = resumen(&texto);
+                }
+                self.cambio(cx);
+            }
+            None => self.agregar_capa(
+                resumen(&texto),
+                fuente,
+                Rect {
+                    x: 0.04,
+                    y: 0.80,
+                    w: 0.5,
+                    h: 0.14,
+                },
+                Rect {
+                    x: 0.05,
+                    y: 0.06,
+                    w: 0.9,
+                    h: 0.1,
+                },
+                4.0,
+                cx,
+            ),
+        }
+    }
+
+    pub fn pedir_renombrar_capa(&mut self, id: u64) {
+        let nombre = self
+            .proyecto
+            .escena()
+            .capas
+            .iter()
+            .find(|c| c.id == id)
+            .map(|c| c.nombre.clone())
+            .unwrap_or_default();
+        let rx = dialogos::pedir(
+            "Renombrar fuente",
+            "",
+            vec![Campo::texto("Nombre", &nombre, "")],
+            "Guardar",
+        );
+        self.pendientes.push(Pendiente::RenombrarCapa(id, rx));
+    }
+
+    pub fn pedir_renombrar_escena(&mut self, i: usize) {
+        let nombre = self
+            .proyecto
+            .escenas
+            .get(i)
+            .map(|e| e.nombre.clone())
+            .unwrap_or_default();
+        let rx = dialogos::pedir(
+            "Renombrar escena",
+            "",
+            vec![Campo::texto("Nombre", &nombre, "")],
+            "Guardar",
+        );
+        self.pendientes.push(Pendiente::RenombrarEscena(i, rx));
+    }
+
+    pub fn pedir_borrar_escena(&mut self, i: usize) {
+        if self.proyecto.escenas.len() <= 1 {
+            self.avisar("Tiene que quedar al menos una escena");
+            return;
+        }
+        let nombre = self
+            .proyecto
+            .escenas
+            .get(i)
+            .map(|e| e.nombre.clone())
+            .unwrap_or_default();
+        let rx = dialogos::confirmar(
+            &format!("¿Borrar «{nombre}»?"),
+            "Se borran también sus fuentes.",
+            "Borrar",
+        );
+        self.pendientes.push(Pendiente::BorrarEscena(i, rx));
+    }
+
+    // ---------- Destinos ----------
+
+    pub fn pedir_destino_nuevo(&mut self) {
+        let ops = PRESETS.iter().map(|p| p.0.to_string()).collect();
+        let rx = dialogos::elegir(
+            "Nuevo destino",
+            "¿A dónde quieres transmitir?",
+            ops,
+            "Siguiente",
+        );
+        self.pendientes.push(Pendiente::PresetDestino(rx));
+    }
+
+    pub fn pedir_editar_destino(&mut self, id: u64) {
+        let Some(d) = self.proyecto.destinos.iter().find(|d| d.id == id).cloned() else {
+            return;
+        };
+        let tiene = llavero::leer(id).is_some();
+        let rx = dialogos::pedir(
+            &format!("Editar {}", d.nombre),
+            if tiene {
+                "Deja la clave vacía para mantener la actual."
+            } else {
+                "Falta la clave de transmisión."
+            },
+            vec![
+                Campo::texto("Nombre", &d.nombre, ""),
+                Campo::texto("Servidor (URL)", &d.url, "rtmp://servidor/app"),
+                Campo::secreto("Clave de transmisión", ""),
+            ],
+            "Guardar",
+        );
+        self.pendientes
+            .push(Pendiente::FormDestino(Some(id), d.lienzo, rx));
+    }
+
+    pub fn pedir_borrar_destino(&mut self, id: u64) {
+        let nombre = self
+            .proyecto
+            .destinos
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.nombre.clone())
+            .unwrap_or_default();
+        let rx = dialogos::confirmar(
+            &format!("¿Borrar el destino «{nombre}»?"),
+            "También se borra su clave del Llavero.",
+            "Borrar",
+        );
+        self.pendientes.push(Pendiente::BorrarDestino(id, rx));
+    }
+
+    fn guardar_destino(
+        &mut self,
+        id: Option<u64>,
+        lienzo: Lienzo,
+        v: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let nombre = v[0].trim().to_string();
+        let url = v[1].trim().to_string();
+        let clave = v[2].trim().to_string();
+        if let Err(e) = obs_core::rtmp::UrlRtmp::parse(&url) {
+            self.avisar(format!("URL inválida: {e}"));
+            return;
+        }
+        let id = match id {
+            Some(id) => {
+                if let Some(d) = self.proyecto.destinos.iter_mut().find(|d| d.id == id) {
+                    d.nombre = if nombre.is_empty() {
+                        d.nombre.clone()
+                    } else {
+                        nombre
+                    };
+                    d.url = url;
+                }
+                id
+            }
+            None => {
+                let id = self.proyecto.nuevo_id();
+                self.proyecto.destinos.push(Destino {
+                    id,
+                    nombre: if nombre.is_empty() {
+                        "Destino".into()
+                    } else {
+                        nombre
+                    },
+                    url,
+                    lienzo,
+                    activo: true,
+                });
+                if lienzo == Lienzo::Vertical {
+                    self.proyecto.ajustes.vertical_activo = true;
+                }
+                id
+            }
+        };
+        if !clave.is_empty() {
+            if let Err(e) = llavero::guardar(id, &clave) {
+                self.avisar(e);
+            }
+        }
+        self.cambio(cx);
+    }
+
+    // ---------- Transmisión y grabación ----------
+
+    pub fn alternar_transmision(&mut self, cx: &mut Context<Self>) {
+        let Some(m) = self.motor.clone() else { return };
+        if m.transmitiendo() {
+            m.detener_transmision();
+            self.inicio_vivo = None;
+            self.avisar("Transmisión detenida");
+        } else {
+            let mut lista = Vec::new();
+            let mut sin_clave = Vec::new();
+            for d in self.proyecto.destinos.iter().filter(|d| d.activo) {
+                match llavero::leer(d.id) {
+                    Some(k) if !k.is_empty() => lista.push((d.clone(), k)),
+                    _ => sin_clave.push(d.nombre.clone()),
+                }
+            }
+            if !sin_clave.is_empty() {
+                self.avisar(format!("Falta la clave de: {}", sin_clave.join(", ")));
+            }
+            if lista.is_empty() {
+                if self.proyecto.destinos.is_empty() {
+                    self.pedir_destino_nuevo();
+                }
+                cx.notify();
+                return;
+            }
+            log::info!("Transmitiendo a {} destino(s)", lista.len());
+            m.iniciar_transmision(lista);
+            self.inicio_vivo = Some(Instant::now());
+        }
+        cx.notify();
+    }
+
+    pub fn alternar_grabacion(&mut self, cx: &mut Context<Self>) {
+        let Some(m) = self.motor.clone() else { return };
+        if m.grabando() {
+            if let Some(r) = m.detener_grabacion() {
+                self.avisar(format!(
+                    "Guardado: {}",
+                    r.file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                ));
+                self.ultima_grabacion = Some(r);
+            }
+            self.inicio_grabacion = None;
+        } else {
+            let r = almacen::nueva_grabacion(&self.proyecto);
+            m.iniciar_grabacion(r);
+            self.inicio_grabacion = Some(Instant::now());
+        }
+        cx.notify();
+    }
+
+    pub fn estado_destino(&self, id: u64) -> Option<(EstadoDestino, u64, String)> {
+        let m = self.motor.as_ref()?;
+        let g = m.destinos.lock().ok()?;
+        let d = g.iter().find(|d| d.destino.id == id)?;
+        let err = d
+            .stats
+            .ultimo_error
+            .lock()
+            .map(|e| e.clone())
+            .unwrap_or_default();
+        Some((d.stats.estado(), d.stats.bytes.load(Ordering::Relaxed), err))
+    }
+
+    // ---------- Edición en la preview ----------
+
+    pub fn aspecto_capa(&self, f: &Fuente) -> Option<f32> {
+        self.motor.as_ref().and_then(|m| m.info_fuente(f).aspecto)
+    }
+
+    /// Rect visible de una capa (encajado sin deformar).
+    pub fn rect_visible(&self, id: u64, lienzo: Lienzo) -> Option<Rect> {
+        let c = self.proyecto.escena().capas.iter().find(|c| c.id == id)?;
+        let aspecto_lienzo = aspecto(&self.proyecto, lienzo);
+        let r = match lienzo {
+            Lienzo::Horizontal => c.horizontal,
+            Lienzo::Vertical => c.vertical,
+        };
+        Some(match self.aspecto_capa(&c.fuente) {
+            Some(a) => r.ajustar(a, aspecto_lienzo),
+            None => r,
+        })
+    }
+
+    pub fn presionar(&mut self, lienzo: Lienzo, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(area) = self.area_video(lienzo) else {
+            return;
+        };
+        let (nx, ny) = normalizar(area, pos);
+        // ¿Asa de la capa seleccionada?
+        if let Some(sel) = self.seleccion {
+            if let Some(r) = self.rect_visible(sel, lienzo) {
+                let ax = f32::from(area.origin.x) + (r.x + r.w) * f32::from(area.size.width);
+                let ay = f32::from(area.origin.y) + (r.y + r.h) * f32::from(area.size.height);
+                if (f32::from(pos.x) - ax).abs() < 14.0 && (f32::from(pos.y) - ay).abs() < 14.0 {
+                    self.empezar(sel, lienzo, ModoArrastre::Escalar, pos);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        let ids: Vec<u64> = self
+            .proyecto
+            .escena()
+            .capas
+            .iter()
+            .rev()
+            .filter(|c| c.visible)
+            .map(|c| c.id)
+            .collect();
+        let tocada = ids.into_iter().find(|id| {
+            self.rect_visible(*id, lienzo)
+                .map(|r| r.contiene(nx, ny))
+                .unwrap_or(false)
+        });
+        self.seleccion = tocada;
+        if let Some(id) = tocada {
+            self.empezar(id, lienzo, ModoArrastre::Mover, pos);
+        }
+        cx.notify();
+    }
+
+    fn empezar(&mut self, id: u64, lienzo: Lienzo, modo: ModoArrastre, pos: Point<Pixels>) {
+        if let Some(c) = self.proyecto.escena().capas.iter().find(|c| c.id == id) {
+            let r = match lienzo {
+                Lienzo::Horizontal => c.horizontal,
+                Lienzo::Vertical => c.vertical,
+            };
+            self.arrastre = Some(Arrastre {
+                capa: id,
+                lienzo,
+                modo,
+                inicio: pos,
+                rect_inicial: r,
+            });
+        }
+    }
+
+    pub fn mover(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(a) = self.arrastre else { return };
+        let Some(area) = self.area_video(a.lienzo) else {
+            return;
+        };
+        let dx = (f32::from(pos.x) - f32::from(a.inicio.x)) / f32::from(area.size.width).max(1.0);
+        let dy = (f32::from(pos.y) - f32::from(a.inicio.y)) / f32::from(area.size.height).max(1.0);
+        let r0 = a.rect_inicial;
+        let nuevo = match a.modo {
+            ModoArrastre::Mover => Rect {
+                x: r0.x + dx,
+                y: r0.y + dy,
+                ..r0
+            },
+            ModoArrastre::Escalar => {
+                // Escala uniforme desde la esquina superior izquierda.
+                let f = ((r0.w + dx) / r0.w.max(0.01))
+                    .max((r0.h + dy) / r0.h.max(0.01))
+                    .max(0.05);
+                Rect {
+                    w: r0.w * f,
+                    h: r0.h * f,
+                    ..r0
+                }
+            }
+        }
+        .sujetar();
+        if let Some(c) = self.proyecto.capa_mut(a.capa) {
+            match a.lienzo {
+                Lienzo::Horizontal => c.horizontal = nuevo,
+                Lienzo::Vertical => c.vertical = nuevo,
+            }
+            self.cambio(cx);
+        }
+    }
+
+    pub fn soltar(&mut self, cx: &mut Context<Self>) {
+        if self.arrastre.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Posiciones rápidas para la capa seleccionada.
+    pub fn colocar(&mut self, lienzo: Lienzo, como: &str, cx: &mut Context<Self>) {
+        let Some(id) = self.seleccion else { return };
+        let al = aspecto(&self.proyecto, lienzo);
+        let af = self
+            .proyecto
+            .escena()
+            .capas
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| self.aspecto_capa(&c.fuente))
+            .unwrap_or(al);
+        let r = match como {
+            "llenar" => Rect::COMPLETO,
+            "centro" => Rect {
+                x: 0.2,
+                y: 0.2,
+                w: 0.6,
+                h: 0.6,
+            }
+            .ajustar(af, al),
+            "↖" => Rect::esquina(Esquina::SupIzq, 0.28, af, al),
+            "↗" => Rect::esquina(Esquina::SupDer, 0.28, af, al),
+            "↙" => Rect::esquina(Esquina::InfIzq, 0.28, af, al),
+            "↘" => Rect::esquina(Esquina::InfDer, 0.28, af, al),
+            "arriba" => Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 0.5,
+            },
+            "abajo" => Rect {
+                x: 0.0,
+                y: 0.5,
+                w: 1.0,
+                h: 0.5,
+            },
+            _ => return,
+        };
+        if let Some(c) = self.proyecto.capa_mut(id) {
+            match lienzo {
+                Lienzo::Horizontal => c.horizontal = r,
+                Lienzo::Vertical => c.vertical = r,
+            }
+        }
+        self.cambio(cx);
+    }
+
+    pub fn area_video(&self, lienzo: Lienzo) -> Option<Bounds<Pixels>> {
+        let clave = match lienzo {
+            Lienzo::Horizontal => "preview_h",
+            Lienzo::Vertical => "preview_v",
+        };
+        let b = *self.medidas.borrow().get(clave)?;
+        Some(encajar(b, aspecto(&self.proyecto, lienzo)))
+    }
+
+    // ---------- Audio ----------
+
+    pub fn volumen_desde(
+        &mut self,
+        cual: &'static str,
+        pos: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(b) = self.medidas.borrow().get(cual).copied() else {
+            return;
+        };
+        let f = ((f32::from(pos.x) - f32::from(b.origin.x)) / f32::from(b.size.width).max(1.0))
+            .clamp(0.0, 1.0);
+        // La barra llega hasta 150 %.
+        let v = (f * 1.5 * 20.0).round() / 20.0;
+        match cual {
+            "vol_mic" => self.proyecto.ajustes.vol_mic = v,
+            _ => self.proyecto.ajustes.vol_sistema = v,
+        }
+        self.cambio(cx);
+    }
+
+    pub fn alternar_sistema(&mut self, cx: &mut Context<Self>) {
+        self.proyecto.ajustes.sistema_silenciado = !self.proyecto.ajustes.sistema_silenciado;
+        self.cambio(cx);
+    }
+
+    pub fn alternar_mic(&mut self, cx: &mut Context<Self>) {
+        self.proyecto.ajustes.mic_silenciado = !self.proyecto.ajustes.mic_silenciado;
+        self.cambio(cx);
+    }
+
+    pub fn pedir_permiso_pantalla(&mut self) {
+        if !permisos::pedir_pantalla() {
+            permisos::abrir_ajustes(permisos::AJUSTES_PANTALLA);
+        }
+        self.avisar("Después de dar el permiso, cierra y vuelve a abrir la app");
+    }
+
+    // ---------- Diagnóstico ----------
+
+    pub fn copiar_diagnostico(&mut self, cx: &mut Context<Self>) {
+        let mut extra: Vec<(String, String)> = Vec::new();
+        extra.push((
+            "Permiso pantalla".into(),
+            permisos::pantalla().texto().into(),
+        ));
+        extra.push(("Permiso cámara".into(), permisos::camara().texto().into()));
+        extra.push((
+            "Permiso micrófono".into(),
+            permisos::microfono().texto().into(),
+        ));
+        match &self.motor {
+            Some(m) => {
+                extra.push(("GPU composición".into(), m.gpu_nombre.clone()));
+                let a = &self.proyecto.ajustes;
+                extra.push((
+                    "Lienzo".into(),
+                    format!(
+                        "{}×{} @{} fps, {} kbps{}",
+                        a.ancho,
+                        a.alto,
+                        a.fps,
+                        a.bitrate_kbps,
+                        if a.vertical_activo { " + vertical" } else { "" }
+                    ),
+                ));
+                extra.push((
+                    "Composición".into(),
+                    format!(
+                        "{} fps reales, {} ms/frame, {} frames perdidos",
+                        m.estado.fps_real.load(Ordering::Relaxed),
+                        m.estado.ms_frame.load(Ordering::Relaxed),
+                        m.estado.frames_perdidos.load(Ordering::Relaxed)
+                    ),
+                ));
+                extra.push((
+                    "Encoder por hardware".into(),
+                    if m.estado.hardware.load(Ordering::Relaxed) {
+                        "sí".into()
+                    } else {
+                        "no / sin usar".into()
+                    },
+                ));
+                extra.push((
+                    "Micrófono".into(),
+                    m.nombre_microfono()
+                        .or_else(|| {
+                            m.error_mic
+                                .lock()
+                                .ok()
+                                .and_then(|e| e.clone())
+                                .map(|e| format!("error: {e}"))
+                        })
+                        .unwrap_or_else(|| "apagado".into()),
+                ));
+                extra.push((
+                    "Audio del sistema".into(),
+                    if m.audio_sistema_activo() {
+                        "activo".into()
+                    } else {
+                        m.error_sistema
+                            .lock()
+                            .ok()
+                            .and_then(|e| e.clone())
+                            .map(|e| format!("error: {e}"))
+                            .unwrap_or("apagado".into())
+                    },
+                ));
+                extra.push((
+                    "Audio (bloques / desbordes)".into(),
+                    format!(
+                        "{} / {}",
+                        m.audio.control.bloques.load(Ordering::Relaxed),
+                        m.audio.control.subidas_desborde.load(Ordering::Relaxed)
+                    ),
+                ));
+                for c in &self.proyecto.escena().capas {
+                    let info = m.info_fuente(&c.fuente);
+                    extra.push((
+                        format!("Fuente «{}»", c.nombre),
+                        format!(
+                            "{}{}",
+                            c.fuente.tipo_texto(),
+                            info.error
+                                .map(|e| format!(" — error: {e}"))
+                                .unwrap_or_default()
+                        ),
+                    ));
+                }
+                for d in &self.proyecto.destinos {
+                    let estado = self
+                        .estado_destino(d.id)
+                        .map(|(e, b, err)| {
+                            format!(
+                                "{} ({} MB enviados){}",
+                                e.texto(),
+                                b / 1_000_000,
+                                if err.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" — {err}")
+                                }
+                            )
+                        })
+                        .unwrap_or_else(|| "detenido".into());
+                    let host = obs_core::rtmp::UrlRtmp::parse(&d.url)
+                        .map(|u| u.host)
+                        .unwrap_or_default();
+                    extra.push((
+                        format!("Destino «{}»", d.nombre),
+                        format!("{} {} — {}", d.lienzo.texto(), host, estado),
+                    ));
+                }
+                if let Some((r, e, _)) = m
+                    .grabacion
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|(r, e, i)| (r.clone(), e.clone(), *i)))
+                {
+                    extra.push((
+                        "Grabación".into(),
+                        format!(
+                            "{} ({} MB)",
+                            r.display(),
+                            e.bytes.load(Ordering::Relaxed) / 1_000_000
+                        ),
+                    ));
+                }
+            }
+            None => extra.push((
+                "Motor".into(),
+                format!(
+                    "no arrancó: {}",
+                    self.error_motor.clone().unwrap_or_default()
+                ),
+            )),
+        }
+        let texto = crate::diagnostico::generar(
+            self.actualizador.version_actual(),
+            &self.estado_upd.describir(),
+            extra,
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string(texto));
+        log::info!("Diagnóstico copiado");
+        self.avisar("Diagnóstico copiado: pégalo en el chat");
+        cx.notify();
+    }
+
+    pub fn alternar_tema(&mut self, cx: &mut Context<Self>) {
+        self.proyecto.ajustes.tema = match self.proyecto.ajustes.tema {
+            Tema::Oscuro => Tema::Crema,
+            Tema::Crema => Tema::Oscuro,
+        };
+        self.cambio(cx);
     }
 }
 
-impl Render for VentanaPrincipal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let version = self.actualizador.version_actual().to_string();
+/// Arranca micrófono y audio del sistema en segundo plano (pueden tardar o pedir permiso).
+fn iniciar_audio(m: Arc<Motor>, mic_id: Option<String>, con_pantalla: bool) {
+    std::thread::spawn(move || {
+        match permisos::microfono() {
+            Permiso::Concedido => m.poner_microfono(true, mic_id.as_deref()),
+            Permiso::SinPreguntar => {
+                let m2 = m.clone();
+                permisos::pedir_av(true, move |ok| {
+                    if ok {
+                        m2.poner_microfono(true, mic_id.as_deref());
+                    }
+                });
+            }
+            Permiso::Denegado => log::warn!("Sin permiso de micrófono"),
+        }
+        if con_pantalla {
+            m.poner_audio_sistema(true);
+        }
+    });
+}
 
-        let aviso =
-            match &self.estado {
-                Estado::Lista(v) => Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(rgb(0x24242c))
-                        .child(format!("Versión {v} lista"))
-                        .child(Self::boton("reiniciar", "Reiniciar", ACENTO).on_click(
-                            cx.listener(|v, _, _, _| v.actualizador.reiniciar_y_aplicar()),
-                        )),
-                ),
-                _ => None,
-            };
-
-        let texto_copiar = if self.copiado {
-            "¡Copiado!"
-        } else {
-            "Copiar diagnóstico"
-        };
-
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .items_center()
-            .gap_4()
-            .bg(rgb(FONDO))
-            .text_color(rgb(TEXTO))
-            .child(
-                div()
-                    .text_3xl()
-                    .font_weight(FontWeight::BOLD)
-                    .child(obs_core::NOMBRE_APP),
-            )
-            .child(
-                div()
-                    .text_color(rgb(ACENTO))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Etapa 0 lista ✓"),
-            )
-            .child(
-                div()
-                    .text_color(rgb(TENUE))
-                    .child(format!("Versión {version}")),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(TENUE))
-                    .child(format!("Actualizaciones: {}", self.estado.describir())),
-            )
-            .children(aviso)
-            .child(
-                Self::boton("copiar", texto_copiar, 0x33333d)
-                    .mt(px(8.))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        let texto = crate::diagnostico::generar(
-                            v.actualizador.version_actual(),
-                            &v.estado.describir(),
-                        );
-                        cx.write_to_clipboard(ClipboardItem::new_string(texto));
-                        log::info!("Diagnóstico copiado");
-                        v.copiado = true;
-                        cx.notify();
-                        cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(Duration::from_secs(2)).await;
-                            let _ = this.update(cx, |v, cx| {
-                                v.copiado = false;
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                    })),
-            )
+pub fn aspecto(p: &Proyecto, l: Lienzo) -> f32 {
+    let a = &p.ajustes;
+    match l {
+        Lienzo::Horizontal => a.ancho as f32 / a.alto.max(1) as f32,
+        Lienzo::Vertical => {
+            let (w, h) = platform_macos::motor::vertical(a);
+            w as f32 / h.max(1) as f32
+        }
     }
+}
+
+/// Rect de un video con aspecto `aspecto` encajado (contain) dentro de `b`.
+pub fn encajar(b: Bounds<Pixels>, aspecto: f32) -> Bounds<Pixels> {
+    let (bw, bh) = (f32::from(b.size.width), f32::from(b.size.height));
+    let (w, h) = if bw / bh.max(1.0) > aspecto {
+        (bh * aspecto, bh)
+    } else {
+        (bw, bw / aspecto.max(0.01))
+    };
+    Bounds {
+        origin: gpui::point(
+            b.origin.x + gpui::px((bw - w) / 2.0),
+            b.origin.y + gpui::px((bh - h) / 2.0),
+        ),
+        size: gpui::size(gpui::px(w), gpui::px(h)),
+    }
+}
+
+fn normalizar(area: Bounds<Pixels>, pos: Point<Pixels>) -> (f32, f32) {
+    (
+        (f32::from(pos.x) - f32::from(area.origin.x)) / f32::from(area.size.width).max(1.0),
+        (f32::from(pos.y) - f32::from(area.origin.y)) / f32::from(area.size.height).max(1.0),
+    )
+}
+
+fn parse_color(s: &str) -> Option<u32> {
+    let s = s.trim().trim_start_matches('#');
+    if s.len() != 6 {
+        return None;
+    }
+    u32::from_str_radix(s, 16).ok().map(|c| (c << 8) | 0xFF)
+}
+
+fn resumen(t: &str) -> String {
+    let l = t.lines().next().unwrap_or("Texto").trim();
+    let mut s: String = l.chars().take(24).collect();
+    if l.chars().count() > 24 {
+        s.push('…');
+    }
+    if s.is_empty() {
+        "Texto".into()
+    } else {
+        s
+    }
+}
+
+pub fn duracion(d: Duration) -> String {
+    let s = d.as_secs();
+    format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }

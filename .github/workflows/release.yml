@@ -13,7 +13,7 @@ env:
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: "13.0"
   TARGET: x86_64-apple-darwin
-  ETAPA: "0"
+  ETAPA: "4"
   PACK_ID: com.brayanrojast.elpoderosoobs
   VPK_VERSION: "1.2.161"
   REPO_DESCARGAS: https://github.com/brayanrojast/el-poderoso-obs-descargas
