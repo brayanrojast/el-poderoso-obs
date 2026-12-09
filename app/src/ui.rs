@@ -105,6 +105,12 @@ impl Render for VentanaPrincipal {
             )
             .child(
                 div()
+                    .text_color(rgb(ACENTO))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Etapa 0 lista ✓"),
+            )
+            .child(
+                div()
                     .text_color(rgb(TENUE))
                     .child(format!("Versión {version}")),
             )
