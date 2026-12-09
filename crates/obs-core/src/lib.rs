@@ -1,6 +1,19 @@
 //! Núcleo de El poderoso OBS: sin APIs de plataforma.
 
+pub mod aac;
+pub mod amf0;
+pub mod audio;
+pub mod clock;
 pub mod diagnostico;
+pub mod flv;
+pub mod h264;
+pub mod media;
+pub mod mp4;
+pub mod proyecto;
+pub mod publisher;
+pub mod recorder;
+pub mod rtmp;
+pub mod salidas;
 pub mod version;
 
 /// Nombre visible de la app.

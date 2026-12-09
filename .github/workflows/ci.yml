@@ -17,8 +17,8 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy -p obs-core -p obs-platform -p platform-macos --all-targets -- -D warnings
-      - run: cargo test -p obs-core
+      - run: cargo clippy -p obs-core -p obs-platform -p platform-macos --all-targets --features obs-core/tls -- -D warnings
+      - run: cargo test -p obs-core --features tls
 
   windows:
     name: Windows (núcleo portable)
@@ -28,4 +28,4 @@ jobs:
       - name: Toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check -p obs-core -p obs-platform
+      - run: cargo check -p obs-core -p obs-platform --features obs-core/tls
