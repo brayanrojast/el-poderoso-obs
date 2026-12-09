@@ -744,6 +744,7 @@ impl Estudio {
             .child(self.panel_salida(t, cx))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn medidor(
         &self,
         t: &Tema,
