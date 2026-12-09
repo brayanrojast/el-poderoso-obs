@@ -5,7 +5,7 @@ mod logs;
 mod ui;
 mod updater;
 
-use gpui::{px, size, App, Application, Bounds, WindowBounds, WindowOptions};
+use gpui::{px, size, App, AppContext, Application, Bounds, WindowBounds, WindowOptions};
 use std::sync::Arc;
 
 fn main() {

@@ -23,7 +23,7 @@ jobs:
     name: macOS Intel → release
     runs-on: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Versión
         run: echo "VERSION=0.${ETAPA}.${{ github.run_number }}" >> "$GITHUB_ENV"
