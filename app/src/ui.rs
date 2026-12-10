@@ -149,7 +149,7 @@ impl Estudio {
                 use futures::StreamExt;
                 while rx.next().await.is_some() {
                     // Si se juntaron varios avisos, basta con redibujar una vez.
-                    while let Ok(Some(())) = rx.try_next() {}
+                    while rx.try_recv().is_ok() {}
                     if this.update(cx, |v, cx| v.frame_nuevo(cx)).is_err() {
                         break;
                     }
