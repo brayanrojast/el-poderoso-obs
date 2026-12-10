@@ -40,7 +40,7 @@ pub struct VistaLienzos(pub WeakEntity<Estudio>);
 pub struct VistaPanel(pub WeakEntity<Estudio>);
 
 impl Render for VistaLienzos {
-    fn render(&mut self, _window: &mut Window, cx: &Oyente) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let oyente = Oyente(self.0.clone());
         let Some(e) = self.0.upgrade() else {
             return div().into_any_element();
@@ -52,7 +52,7 @@ impl Render for VistaLienzos {
 }
 
 impl Render for VistaPanel {
-    fn render(&mut self, _window: &mut Window, cx: &Oyente) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let oyente = Oyente(self.0.clone());
         let Some(e) = self.0.upgrade() else {
             return div().into_any_element();
@@ -72,7 +72,7 @@ impl Render for VistaPanel {
 }
 
 impl Render for Estudio {
-    fn render(&mut self, _window: &mut Window, cx: &Oyente) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tema::de(self.proyecto.ajustes.tema);
         let oyente = Oyente(cx.weak_entity());
         let lienzos = self.vista_lienzos.clone();
