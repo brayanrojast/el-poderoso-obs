@@ -55,6 +55,8 @@ pub struct ControlAudio {
     pub pico_master: AtomicF32,
     pub bloques: AtomicU64,
     pub subidas_desborde: AtomicU64,
+    /// Bloques que no llegaron al encoder (Mac en reposo, desborde): se suman al tiempo para no desincronizar.
+    pub bloques_saltados: AtomicU64,
     pub detener: AtomicBool,
 }
 
@@ -89,6 +91,7 @@ impl MotorAudio {
             pico_master: AtomicF32::nuevo(0.0),
             bloques: AtomicU64::new(0),
             subidas_desborde: AtomicU64::new(0),
+            bloques_saltados: AtomicU64::new(0),
             detener: AtomicBool::new(false),
         });
         let (p_mic, c_mic) = ring();
@@ -178,6 +181,9 @@ fn hilo_mezcla(
         };
         // Si el hilo se durmió mucho (por ejemplo, el Mac en reposo), saltar en vez de mezclar en ráfaga.
         if objetivo > hechos + 50 {
+            control
+                .bloques_saltados
+                .fetch_add(objetivo - hechos, Ordering::Relaxed);
             hechos = objetivo;
         }
         while hechos < objetivo {
@@ -223,6 +229,7 @@ fn hilo_mezcla(
                 }
                 Err(_) => {
                     control.subidas_desborde.fetch_add(1, Ordering::Relaxed);
+                    control.bloques_saltados.fetch_add(1, Ordering::Relaxed);
                 }
             }
             hechos += 1;
@@ -460,8 +467,10 @@ fn hilo_encoder(
             (None, true) => aac = None,
             _ => {}
         }
+        // Los bloques perdidos cuentan como tiempo transcurrido.
+        let saltados = control.bloques_saltados.load(Ordering::Relaxed) as i64 * BLOQUE as i64;
         if let (Some(a), Some(d)) = (aac.as_mut(), &destino) {
-            let adelanto = a.adelanto as i64;
+            let adelanto = a.adelanto as i64 - saltados;
             a.codificar(&bloque, |datos| {
                 let muestra = base_muestras + paquetes * MUESTRAS_POR_FRAME as i64 - adelanto;
                 let pts = inicio_us + muestra * 1_000_000 / SAMPLE_RATE as i64;

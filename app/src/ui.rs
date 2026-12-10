@@ -124,6 +124,14 @@ impl Estudio {
             );
         }
 
+        // Guardar y cerrar las salidas pase lo que pase (cerrar la ventana o salir con ⌘Q).
+        cx.on_release(|this, _| this.cerrar()).detach();
+        cx.on_app_quit(|this, _| {
+            this.cerrar();
+            async {}
+        })
+        .detach();
+
         // Pulso de la interfaz: diálogos, preview, guardado y estado (~60 Hz).
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
