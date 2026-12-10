@@ -15,6 +15,7 @@ pub mod mp4;
 pub mod proyecto;
 pub mod publisher;
 pub mod recorder;
+pub mod resultados;
 pub mod rtmp;
 pub mod salidas;
 pub mod version;

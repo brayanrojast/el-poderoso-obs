@@ -33,6 +33,8 @@
 	<string>El poderoso OBS usa la cámara para mostrarla en tus escenas y transmisiones.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>El poderoso OBS le pide a Keynote o PowerPoint que conviertan tus presentaciones a PDF para mostrarlas en el stream.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>El poderoso OBS convierte tu voz en subtítulos en vivo para el stream.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>El poderoso OBS usa el micrófono para incluir tu voz en transmisiones y grabaciones.</string>
 </dict>

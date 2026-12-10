@@ -410,6 +410,118 @@ pub fn encuesta(
     Ok(hoja.fin())
 }
 
+/// Ancho y alto fijos de los subtítulos (dos líneas), para que la capa no cambie de tamaño.
+pub const ANCHO_SUBTITULOS: f32 = 1600.0;
+pub const ALTO_SUBTITULOS: f32 = 190.0;
+
+/// Subtítulos: las dos últimas líneas de lo que se va diciendo, sobre una franja oscura.
+pub fn subtitulos(texto: &str) -> Result<ImagenCpu, String> {
+    let (w, h) = (ANCHO_SUBTITULOS as f64, ALTO_SUBTITULOS as f64);
+    let pad = 36.0;
+    let todas = envolver(texto, true, 58.0, w - 2.0 * pad, 1000);
+    let lineas = &todas[todas.len().saturating_sub(2)..];
+    let alto_linea = 80.0;
+    let mut hoja = Hoja::nueva(w as usize, h as usize);
+    hoja.con(|ctx, alto| {
+        let n = lineas.len() as f64;
+        if n == 0.0 {
+            return;
+        }
+        let bloque = n * alto_linea + 22.0;
+        caja(ctx, alto, 0.0, h - bloque, w, bloque, 0x000000B8);
+        for (i, l) in lineas.iter().enumerate() {
+            if let Some(l) = linea(l, true, 58.0, BLANCO) {
+                let y = h - bloque + 11.0 + i as f64 * alto_linea;
+                escribir(ctx, alto, &l, (w - l.ancho) / 2.0, y, alto_linea);
+            }
+        }
+    });
+    Ok(hoja.fin())
+}
+
+/// Tablero de resultados: título, una barra por candidato (de mayor a menor) y una nota abajo.
+pub fn resultados(
+    titulo: &str,
+    nota: &str,
+    filas: &[obs_core::resultados::Fila],
+    en_porcentaje: bool,
+) -> Result<ImagenCpu, String> {
+    use obs_core::resultados::{miles, porcentajes};
+    let w = 1400.0;
+    let pad = 36.0;
+    let pct = porcentajes(filas, en_porcentaje);
+    let mut orden: Vec<usize> = (0..filas.len()).collect();
+    orden.sort_by(|a, b| {
+        pct[*b]
+            .partial_cmp(&pct[*a])
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let h_cab = 104.0;
+    let h_fila = 96.0;
+    let sep = 10.0;
+    let h_nota = if nota.trim().is_empty() { 0.0 } else { 60.0 };
+    let n = filas.len().max(1);
+    let h = h_cab + sep + n as f64 * (h_fila + sep) + h_nota;
+    let t = linea(&titulo.to_uppercase(), true, 52.0, BLANCO).ok_or("texto inválido")?;
+    let mut hoja = Hoja::nueva(w as usize, h as usize);
+    hoja.con(|ctx, alto| {
+        caja(ctx, alto, 0.0, 0.0, w, h_cab, OSCURO);
+        caja(ctx, alto, 0.0, h_cab - 8.0, w, 8.0, 0xFFD23FFF);
+        escribir(ctx, alto, &t, pad, 0.0, h_cab - 8.0);
+        // Las barras ocupan el espacio entre el nombre y la cifra.
+        let x_barra = 420.0;
+        let ancho_barra = w - x_barra - 300.0;
+        for (k, i) in orden.iter().enumerate() {
+            let f = &filas[*i];
+            let p = pct[*i];
+            let y = h_cab + sep + k as f64 * (h_fila + sep);
+            caja(ctx, alto, 0.0, y, w, h_fila, OSCURO);
+            caja(ctx, alto, 0.0, y, 14.0, h_fila, opaco(f.color));
+            let nombre = envolver(&f.nombre, true, 40.0, x_barra - pad - 30.0, 1);
+            if let Some(l) = nombre.first().and_then(|t| linea(t, true, 40.0, BLANCO)) {
+                escribir(ctx, alto, &l, pad, y, h_fila);
+            }
+            caja(
+                ctx,
+                alto,
+                x_barra,
+                y + 26.0,
+                ancho_barra,
+                h_fila - 52.0,
+                0xFFFFFF22,
+            );
+            let lleno = ancho_barra * (p / 100.0).clamp(0.0, 1.0);
+            caja(
+                ctx,
+                alto,
+                x_barra,
+                y + 26.0,
+                lleno,
+                h_fila - 52.0,
+                opaco(f.color),
+            );
+            let cifra = format!("{:.1} %", p).replace('.', ",");
+            if let Some(l) = linea(&cifra, true, 48.0, BLANCO) {
+                escribir(ctx, alto, &l, w - pad - l.ancho, y - 12.0, h_fila);
+            }
+            if !en_porcentaje {
+                let votos = format!("{} votos", miles(f.valor));
+                if let Some(l) = linea(&votos, false, 28.0, 0xFFFFFFB0) {
+                    escribir(ctx, alto, &l, w - pad - l.ancho, y + 30.0, h_fila - 20.0);
+                }
+            }
+        }
+        if h_nota > 0.0 {
+            let y = h - h_nota;
+            caja(ctx, alto, 0.0, y, w, h_nota, 0x000000C8);
+            if let Some(l) = linea(nota, false, 32.0, 0xFFFFFFD8) {
+                escribir(ctx, alto, &l, pad, y, h_nota);
+            }
+        }
+    });
+    Ok(hoja.fin())
+}
+
 /// Fondo de la pantalla de espera: degradado vertical del color del canal hacia casi negro.
 /// Es chico: la GPU lo estira a pantalla completa y queda suave.
 pub fn fondo_cuenta(rgb: u32) -> ImagenCpu {

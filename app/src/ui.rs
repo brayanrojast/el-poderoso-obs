@@ -53,6 +53,8 @@ pub enum Grafico {
     Temporizador,
     /// Pantalla de espera con cuenta regresiva.
     Cuenta,
+    /// Tablero de resultados electorales.
+    Resultados,
 }
 
 /// Colores de partido/canal sugeridos para los gráficos (nombre, 0xRRGGBB).
@@ -462,6 +464,11 @@ impl Estudio {
         }
         if self.revisar_cuenta(cx) {
             redibujar = true;
+        }
+        if self.tics.is_multiple_of(10) {
+            if let Some(m) = &self.motor {
+                m.mantener_subtitulos();
+            }
         }
         // Chat: 5 veces por segundo. Solo se redibuja el estudio (el panel del chat).
         if self.tics.is_multiple_of(2) && self.leer_chat() {
@@ -878,6 +885,8 @@ impl Estudio {
             12 => self.pedir_grafico(Grafico::Cuenta, None),
             13 => self.pedir_video(cx),
             14 => self.pedir_encuesta(),
+            15 => self.agregar_subtitulos(cx),
+            16 => self.pedir_grafico(Grafico::Resultados, None),
             11 => self.pedir_teams(),
             _ => {}
         }
@@ -1802,6 +1811,60 @@ impl Estudio {
                     ],
                 )
             }
+            Grafico::Resultados => {
+                let (ti, nota, filas, pct) = match fuente {
+                    Some(Fuente::Resultados {
+                        titulo,
+                        nota,
+                        filas,
+                        en_porcentaje,
+                    }) => (titulo, nota, filas, en_porcentaje),
+                    _ => (
+                        "Resultados".into(),
+                        "Boletín 1 · 0 % de mesas informadas".into(),
+                        vec![],
+                        true,
+                    ),
+                };
+                let mut campos = vec![
+                    Campo::texto("Título", &ti, "Elección presidencial"),
+                    Campo::texto(
+                        "Nota de abajo (vacía = sin nota)",
+                        &nota,
+                        "Boletín 3 · 62 % de mesas",
+                    ),
+                ];
+                for i in 0..6 {
+                    let valor = filas
+                        .get(i)
+                        .map(|f| {
+                            let v = if pct {
+                                format!("{} %", f.valor).replace('.', ",")
+                            } else {
+                                obs_core::resultados::miles(f.valor)
+                            };
+                            format!("{} | {v} | {}", f.nombre, hex(f.color))
+                        })
+                        .unwrap_or_default();
+                    let ejemplo = [
+                        "Candidato A | 45,2 % | #C8102E",
+                        "Candidato B | 38,9 % | #0A3D91",
+                    ]
+                    .get(i)
+                    .copied()
+                    .unwrap_or("");
+                    campos.push(Campo::texto(
+                        &format!("Candidato {}", i + 1),
+                        &valor,
+                        ejemplo,
+                    ));
+                }
+                (
+                    "Tablero de resultados",
+                    format!("Escribe cada candidato como «Nombre | votos o % | #color». Si escribes %, se muestran tal cual; si son votos, la app calcula el porcentaje. Se ordenan de mayor a menor. Vuelve a abrir este cuadro (lápiz) para actualizar las cifras. Colores: {colores}."),
+                    campos,
+                )
+            }
             Grafico::Cuenta => {
                 let (ti, s, col, d) = match fuente {
                     Some(Fuente::Cuenta {
@@ -1854,9 +1917,13 @@ impl Estudio {
             self.aplicar_cuenta(id, v, cx);
             return;
         }
+        if g == Grafico::Resultados {
+            self.aplicar_resultados(id, v, cx);
+            return;
+        }
         let color = |i: usize, defecto: u32| parse_color(&v[i]).map(|c| c >> 8).unwrap_or(defecto);
         let (nombre, fuente, h, vert) = match g {
-            Grafico::Cuenta => return,
+            Grafico::Cuenta | Grafico::Resultados => return,
             Grafico::Zocalo => (
                 format!("Zócalo: {}", resumen(&v[0])),
                 Fuente::Zocalo {
@@ -1946,6 +2013,90 @@ impl Estudio {
             }
             None => self.agregar_capa(nombre, fuente, h, vert, 4.0, cx),
         }
+    }
+
+    fn aplicar_resultados(&mut self, id: Option<u64>, v: &[String], cx: &mut Context<Self>) {
+        let paleta = [0xC8102E, 0x0A3D91, 0x00843D, 0xE87722, 0x5B2C83, 0xE0A800];
+        let mut filas = Vec::new();
+        let mut alguno_pct = false;
+        for (i, s) in v.iter().skip(2).enumerate() {
+            if let Some((f, pct)) = obs_core::resultados::leer_fila(s, paleta[i % paleta.len()]) {
+                alguno_pct |= pct;
+                filas.push(f);
+            }
+        }
+        if filas.is_empty() {
+            self.avisar("Escribe al menos un candidato: «Nombre | votos o % | #color»");
+            self.refrescar(cx);
+            return;
+        }
+        let fuente = Fuente::Resultados {
+            titulo: v[0].trim().to_string(),
+            nota: v[1].trim().to_string(),
+            filas,
+            en_porcentaje: alguno_pct,
+        };
+        match id {
+            Some(i) => {
+                if let Some(c) = self.proyecto.capa_mut(i) {
+                    c.fuente = fuente;
+                }
+                self.cambio(cx);
+            }
+            None => self.agregar_capa(
+                "Resultados".into(),
+                fuente,
+                Rect {
+                    x: 0.25,
+                    y: 0.1,
+                    w: 0.5,
+                    h: 0.7,
+                },
+                Rect {
+                    x: 0.04,
+                    y: 0.15,
+                    w: 0.92,
+                    h: 0.45,
+                },
+                1.0,
+                cx,
+            ),
+        }
+    }
+
+    /// Agrega la capa de subtítulos (una por escena).
+    pub fn agregar_subtitulos(&mut self, cx: &mut Context<Self>) {
+        if self
+            .proyecto
+            .escena()
+            .capas
+            .iter()
+            .any(|c| matches!(c.fuente, Fuente::Subtitulos {}))
+        {
+            self.avisar("Esta escena ya tiene subtítulos");
+            self.refrescar(cx);
+            return;
+        }
+        self.agregar_capa(
+            "Subtítulos en vivo".into(),
+            Fuente::Subtitulos {},
+            Rect {
+                x: 0.1,
+                y: 0.78,
+                w: 0.8,
+                h: 0.1,
+            },
+            Rect {
+                x: 0.04,
+                y: 0.7,
+                w: 0.92,
+                h: 0.08,
+            },
+            1.0,
+            cx,
+        );
+        log::info!("Subtítulos agregados");
+        self.avisar("La primera vez macOS te pide permiso de «Reconocimiento de voz»: acéptalo");
     }
 
     fn aplicar_cuenta(&mut self, id: Option<u64>, v: &[String], cx: &mut Context<Self>) {

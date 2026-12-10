@@ -101,6 +101,7 @@ define_class!(
             if let Ok(mut e) = self.ivars().entrada.lock() {
                 e.empujar(sb);
             }
+            super::subtitulos::alimentar(sb);
         }
     }
 );

@@ -332,6 +332,8 @@ fn icono_fuente(f: &Fuente) -> &'static str {
         Fuente::Video { .. } => "film",
         Fuente::Comentario { .. } => "message-square",
         Fuente::Encuesta { .. } => "activity",
+        Fuente::Subtitulos { .. } => "captions",
+        Fuente::Resultados { .. } => "chart-column",
     }
 }
 
@@ -617,6 +619,7 @@ impl Estudio {
                                 (9, "newspaper", "Cintillo", "Titulares que pasan abajo"),
                                 (10, "timer", "Temporizador", "Tiempo de cada candidato"),
                                 (12, "hourglass", "Pantalla de espera", "«Empezamos en 5:00»"),
+                                (16, "chart-column", "Resultados", "Votos o % por candidato"),
                             ],
                         ),
                         (
@@ -629,6 +632,7 @@ impl Estudio {
                                     "De tu directo de YouTube o Twitch",
                                 ),
                                 (14, "activity", "Encuesta", "El chat vota con 1, 2, 3…"),
+                                (15, "captions", "Subtítulos en vivo", "Tu voz en texto"),
                                 (4, "type", "Texto", "Títulos y avisos"),
                             ],
                         ),
@@ -2175,6 +2179,7 @@ impl Estudio {
             Some(Fuente::Cintillo { .. }) => Some(ui::Grafico::Cintillo),
             Some(Fuente::Temporizador { .. }) => Some(ui::Grafico::Temporizador),
             Some(Fuente::Cuenta { .. }) => Some(ui::Grafico::Cuenta),
+            Some(Fuente::Resultados { .. }) => Some(ui::Grafico::Resultados),
             _ => None,
         };
         let atenuar = |b: Stateful<Div>| b.when(sel.is_none(), |d| d.opacity(0.35));

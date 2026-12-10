@@ -27,6 +27,8 @@ static ICONOS: &[(&str, &[u8])] = iconos!(
     "film",
     "headphones",
     "hourglass",
+    "chart-column",
+    "captions",
     "newspaper",
     "id-card",
     "users",

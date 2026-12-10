@@ -48,6 +48,9 @@ pub enum ClaveFuente {
     Video(String),
     Comentario(String, String, Option<String>, u32),
     Encuesta(u64, String, Vec<String>, u32),
+    Subtitulos,
+    /// Título, nota, filas (nombre, valor en bits, color) y si son porcentajes.
+    Resultados(String, String, Vec<(String, u64, u32)>, bool),
 }
 
 /// URL que no se muestra completa en los logs (lleva tokens de alertas o chat).
@@ -110,6 +113,21 @@ impl ClaveFuente {
                 ..
             } => ClaveFuente::Cuenta(*id, titulo.clone(), *segundos, *color),
             Fuente::Video { ruta } => ClaveFuente::Video(ruta.clone()),
+            Fuente::Subtitulos {} => ClaveFuente::Subtitulos,
+            Fuente::Resultados {
+                titulo,
+                nota,
+                filas,
+                en_porcentaje,
+            } => ClaveFuente::Resultados(
+                titulo.clone(),
+                nota.clone(),
+                filas
+                    .iter()
+                    .map(|f| (f.nombre.clone(), f.valor.to_bits(), f.color))
+                    .collect(),
+                *en_porcentaje,
+            ),
             Fuente::Comentario {
                 autor,
                 texto,
@@ -144,6 +162,8 @@ enum Viva {
     /// Pantalla de espera a pantalla completa.
     Cuenta(CuentaViva),
     Video(Video),
+    /// Subtítulos: último texto dibujado.
+    Subtitulos(Mutex<Option<(String, Arc<ImagenCpu>)>>),
     /// Encuesta: id, pregunta, opciones, color y la última imagen (con los votos que dibuja).
     Encuesta(
         u64,
@@ -357,6 +377,18 @@ impl Fuentes {
             Viva::Cintillo(c) => Some(OrigenCapa::Imagen(c.tira.clone())),
             Viva::Cuenta(c) => self.texto_cuenta(c).map(OrigenCapa::Imagen),
             Viva::Video(v) => v.cuadro().map(OrigenCapa::Pixel),
+            Viva::Subtitulos(cache) => {
+                let texto = super::subtitulos::texto();
+                if texto.trim().is_empty() {
+                    return None;
+                }
+                let mut g = cache.lock().ok()?;
+                if g.as_ref().map(|c| c.0 != texto).unwrap_or(true) {
+                    let img = graficos::subtitulos(&texto).ok()?;
+                    *g = Some((texto, Arc::new(img)));
+                }
+                g.as_ref().map(|c| OrigenCapa::Imagen(c.1.clone()))
+            }
             Viva::Encuesta(id, pregunta, opciones, color, cache) => {
                 let votos = self
                     .votos
@@ -396,6 +428,7 @@ impl Fuentes {
             Viva::Cintillo(_) => Some(graficos::ANCHO_CINTILLO / graficos::ALTO_CINTILLO),
             Viva::Cuenta(_) => Some(16.0 / 9.0),
             Viva::Video(v) => v.aspecto(),
+            Viva::Subtitulos(_) => Some(graficos::ANCHO_SUBTITULOS / graficos::ALTO_SUBTITULOS),
             Viva::Encuesta(_, _, _, _, cache) => cache
                 .lock()
                 .ok()?
@@ -654,6 +687,11 @@ impl Motor {
         }
     }
 
+    /// Una vez por segundo: permiso y renovación del reconocimiento de voz de los subtítulos.
+    pub fn mantener_subtitulos(&self) {
+        super::subtitulos::mantener();
+    }
+
     /// Mensajes de chat nuevos (después de `desde`) y el número del último.
     pub fn chat_desde(&self, desde: u64) -> (Vec<obs_core::chat::MensajeChat>, u64) {
         let buzon = self.fuentes.lock().unwrap().chat.clone();
@@ -743,6 +781,12 @@ impl Motor {
             e.ajustes = p.ajustes.clone();
         }
         let a = &p.ajustes;
+        let con_subtitulos = p
+            .escenas
+            .iter()
+            .flat_map(|e| e.capas.iter())
+            .any(|c| matches!(c.fuente, Fuente::Subtitulos {}));
+        super::subtitulos::configurar(con_subtitulos, a.mic_silenciado);
         self.audio
             .control
             .vol_mic
@@ -770,6 +814,7 @@ impl Motor {
                 .map(|e| e.0.clone())
                 .or_else(|| match g.vivas.get(&k) {
                     Some(Viva::Video(v)) => v.error(),
+                    Some(Viva::Subtitulos(_)) => super::subtitulos::error(),
                     _ => None,
                 }),
             aspecto: g.aspecto(&k),
@@ -1087,6 +1132,19 @@ fn hilo_fuentes(
                             Mutex::new(Some((vec![0; n], Arc::new(i)))),
                         )
                     })
+                }
+                ClaveFuente::Subtitulos => Ok(Viva::Subtitulos(Mutex::new(None))),
+                ClaveFuente::Resultados(titulo, nota, filas, en_porcentaje) => {
+                    let filas: Vec<obs_core::resultados::Fila> = filas
+                        .iter()
+                        .map(|(nombre, bits, color)| obs_core::resultados::Fila {
+                            nombre: nombre.clone(),
+                            valor: f64::from_bits(*bits),
+                            color: *color,
+                        })
+                        .collect();
+                    graficos::resultados(titulo, nota, &filas, *en_porcentaje)
+                        .map(|i| Viva::Imagen(Arc::new(i)))
                 }
                 ClaveFuente::Video(ruta) => {
                     let media = fuentes.lock().unwrap().media.clone();

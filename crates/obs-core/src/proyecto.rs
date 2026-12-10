@@ -147,6 +147,16 @@ pub enum Fuente {
         opciones: Vec<String>,
         color: u32,
     },
+    /// Subtítulos en vivo de lo que se dice al micrófono.
+    Subtitulos {},
+    /// Tablero de resultados: candidatos con barra y porcentaje.
+    Resultados {
+        titulo: String,
+        nota: String,
+        filas: Vec<crate::resultados::Fila>,
+        /// Los valores ya son porcentajes (si no, son votos).
+        en_porcentaje: bool,
+    },
     /// Video (MP4, MOV, M4V) con su audio; se controla desde la barra de la app.
     Video {
         ruta: String,
@@ -188,6 +198,8 @@ impl Fuente {
             Fuente::Cuenta { .. } => "⏱",
             Fuente::Video { .. } => "▶",
             Fuente::Comentario { .. } => "❝",
+            Fuente::Subtitulos { .. } => "≡",
+            Fuente::Resultados { .. } => "▦",
             Fuente::Encuesta { .. } => "▥",
         }
     }
@@ -207,6 +219,8 @@ impl Fuente {
             Fuente::Cuenta { .. } => "Cuenta regresiva",
             Fuente::Video { .. } => "Video",
             Fuente::Comentario { .. } => "Comentario del chat",
+            Fuente::Subtitulos { .. } => "Subtítulos",
+            Fuente::Resultados { .. } => "Resultados",
             Fuente::Encuesta { .. } => "Encuesta",
         }
     }

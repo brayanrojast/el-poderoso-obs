@@ -14,6 +14,7 @@ pub mod pantalla;
 pub mod permisos;
 pub mod presentacion;
 pub mod ranura;
+pub mod subtitulos;
 pub mod texturas;
 pub mod video;
 
