@@ -3,6 +3,8 @@
 use crate::almacen;
 use crate::updater::{Actualizador, Estado as EstadoUpd};
 use gpui::{AppContext, Bounds, ClipboardItem, Context, Pixels, Point};
+use obs_core::chat::MensajeChat;
+use obs_core::encuesta::{self, Conteo};
 use obs_core::historial::Historial;
 use obs_core::proyecto::{Destino, Esquina, Fuente, Lienzo, Proyecto, Rect, Tema};
 use obs_core::publisher::EstadoDestino;
@@ -32,6 +34,7 @@ pub enum Pendiente {
     Texto(Option<u64>, Receiver<Option<Vec<String>>>),
     Navegador(Option<u64>, Receiver<Option<Vec<String>>>),
     Chat(Receiver<Option<Vec<String>>>),
+    Encuesta(Receiver<Option<Vec<String>>>),
     /// Zócalo, cintillo o temporizador (nuevo o editado).
     Grafico(Grafico, Option<u64>, Receiver<Option<Vec<String>>>),
     PresetDestino(Receiver<Option<usize>>),
@@ -160,6 +163,13 @@ pub struct Estudio {
     escena_antes_pausa: Option<usize>,
     /// Escena activa en el último pulso (para arrancar la cuenta regresiva al entrar).
     escena_vista: Option<u64>,
+    /// Últimos mensajes del chat (el más nuevo al final) y el número del último leído.
+    pub chat: VecDeque<MensajeChat>,
+    chat_seq: u64,
+    /// Panel del chat a la derecha del lienzo.
+    pub panel_chat: bool,
+    /// Encuesta en curso: id y votos.
+    pub encuesta: Option<(u64, Conteo)>,
     /// Archivo de marcadores de la grabación o transmisión en curso, y cuántos van.
     marcadores: Option<(std::path::PathBuf, u32)>,
     /// kbps enviados por destino, un valor por segundo.
@@ -278,6 +288,10 @@ impl Estudio {
             },
             escena_antes_pausa: None,
             escena_vista: None,
+            chat: VecDeque::new(),
+            chat_seq: 0,
+            panel_chat: true,
+            encuesta: None,
             marcadores: None,
             velocidad: HashMap::new(),
             bytes_previos: HashMap::new(),
@@ -448,6 +462,10 @@ impl Estudio {
         }
         if self.revisar_cuenta(cx) {
             redibujar = true;
+        }
+        // Chat: 5 veces por segundo. Solo se redibuja el estudio (el panel del chat).
+        if self.tics.is_multiple_of(2) && self.leer_chat() {
+            cx.notify();
         }
         // Temporizadores o videos corriendo: actualizar sus controles.
         if self.tics.is_multiple_of(5)
@@ -684,6 +702,13 @@ impl Estudio {
                 }
                 None
             }
+            Pendiente::Encuesta(rx) => {
+                let r = recibir!(rx, Pendiente::Encuesta(rx));
+                if let Some(v) = r {
+                    self.aplicar_encuesta(&v, cx);
+                }
+                None
+            }
             Pendiente::Navegador(id, rx) => {
                 let r = recibir!(rx, Pendiente::Navegador(id, rx));
                 if let Some(v) = r {
@@ -852,6 +877,7 @@ impl Estudio {
             10 => self.pedir_grafico(Grafico::Temporizador, None),
             12 => self.pedir_grafico(Grafico::Cuenta, None),
             13 => self.pedir_video(cx),
+            14 => self.pedir_encuesta(),
             11 => self.pedir_teams(),
             _ => {}
         }
@@ -1215,22 +1241,314 @@ impl Estudio {
         .detach();
     }
 
-    /// Videos de la escena: (id de capa, ruta, nombre, estado).
+    /// Videos de la escena, más los que siguen sonando en otras escenas:
+    /// (id de capa, ruta, nombre, estado).
     pub fn videos(&self) -> Vec<(u64, String, String, EstadoVideo)> {
         let Some(m) = &self.motor else {
             return vec![];
         };
+        let activa = self.proyecto.escena().id;
+        let mut vistas = std::collections::HashSet::new();
+        self.proyecto
+            .escenas
+            .iter()
+            .flat_map(|e| e.capas.iter().map(move |c| (e.id == activa, c)))
+            .filter_map(|(en_activa, c)| match &c.fuente {
+                Fuente::Video { ruta } => m
+                    .estado_video(ruta)
+                    .filter(|e| en_activa || e.reproduciendo)
+                    .map(|e| (c.id, ruta.clone(), c.nombre.clone(), e)),
+                _ => None,
+            })
+            .filter(|v| vistas.insert(v.1.clone()))
+            .collect()
+    }
+
+    // ---------- Chat en pantalla y encuesta ----------
+
+    /// ¿Hay algún chat agregado (en cualquier escena)?
+    pub fn hay_chat(&self) -> bool {
+        self.proyecto
+            .escenas
+            .iter()
+            .flat_map(|e| e.capas.iter())
+            .any(|c| match &c.fuente {
+                Fuente::Navegador { url, .. } => obs_core::chat::reconocer(url)
+                    .map(|ch| ch.url() == *url)
+                    .unwrap_or(false),
+                _ => false,
+            })
+    }
+
+    pub fn alternar_panel_chat(&mut self, cx: &mut Context<Self>) {
+        self.panel_chat = !self.panel_chat;
+        self.refrescar(cx);
+    }
+
+    /// Lee los mensajes nuevos del chat y cuenta los votos. Devuelve si llegó algo.
+    fn leer_chat(&mut self) -> bool {
+        let Some(m) = self.motor.clone() else {
+            return false;
+        };
+        let (nuevos, ultimo) = m.chat_desde(self.chat_seq);
+        self.chat_seq = ultimo;
+        if nuevos.is_empty() {
+            return false;
+        }
+        if let Some((id, opciones)) = self.encuesta_activa() {
+            if self.encuesta.as_ref().map(|e| e.0) != Some(id) {
+                self.encuesta = Some((id, Conteo::nueva()));
+            }
+            if let Some((_, conteo)) = self.encuesta.as_mut() {
+                let mut cambio = false;
+                for n in &nuevos {
+                    cambio |= conteo.registrar(&n.autor, &n.texto, &opciones);
+                }
+                if cambio {
+                    m.poner_votos(id, conteo.totales(opciones.len()));
+                }
+            }
+        }
+        self.chat.extend(nuevos);
+        while self.chat.len() > 100 {
+            self.chat.pop_front();
+        }
+        true
+    }
+
+    /// Encuesta de la escena activa: (id, opciones).
+    pub fn encuesta_activa(&self) -> Option<(u64, Vec<String>)> {
         self.proyecto
             .escena()
             .capas
             .iter()
-            .filter_map(|c| match &c.fuente {
-                Fuente::Video { ruta } => m
-                    .estado_video(ruta)
-                    .map(|e| (c.id, ruta.clone(), c.nombre.clone(), e)),
+            .find_map(|c| match &c.fuente {
+                Fuente::Encuesta { id, opciones, .. } => Some((*id, opciones.clone())),
                 _ => None,
             })
-            .collect()
+    }
+
+    /// Para el panel: (pregunta, opciones con sus votos, abierta, visible en pantalla).
+    pub fn estado_encuesta(&self) -> Option<(String, Vec<(String, u32)>, bool, bool)> {
+        let c = self
+            .proyecto
+            .escena()
+            .capas
+            .iter()
+            .find(|c| matches!(c.fuente, Fuente::Encuesta { .. }))?;
+        let Fuente::Encuesta {
+            id,
+            pregunta,
+            opciones,
+            ..
+        } = &c.fuente
+        else {
+            return None;
+        };
+        let (totales, abierta) = match &self.encuesta {
+            Some((i, conteo)) if i == id => (conteo.totales(opciones.len()), conteo.abierta),
+            _ => (vec![0; opciones.len()], true),
+        };
+        Some((
+            pregunta.clone(),
+            opciones.iter().cloned().zip(totales).collect(),
+            abierta,
+            c.visible,
+        ))
+    }
+
+    pub fn pedir_encuesta(&mut self) {
+        let hex = |c: u32| format!("#{c:06X}");
+        let rx = dialogos::pedir(
+            "Encuesta del chat",
+            "Escribe la pregunta y de 2 a 6 opciones separadas por |. El público vota escribiendo 1, 2, 3… (o el nombre de la opción) en el chat. Cuenta un voto por persona: si cambia de opinión, vale el último.",
+            vec![
+                Campo::texto("Pregunta", "", "¿Quién ganó el debate?"),
+                Campo::texto("Opciones (separadas por |)", "", "Candidato A | Candidato B | Empate"),
+                Campo::texto("Color (#RRGGBB)", &hex(0x0A3D91), "#0A3D91"),
+            ],
+            "Empezar",
+        );
+        self.pendientes.push(Pendiente::Encuesta(rx));
+    }
+
+    fn aplicar_encuesta(&mut self, v: &[String], cx: &mut Context<Self>) {
+        let opciones = encuesta::opciones(&v[1]);
+        let pregunta = v[0].trim().to_string();
+        if opciones.len() < 2 || pregunta.is_empty() {
+            self.avisar("La encuesta necesita una pregunta y al menos 2 opciones separadas por |");
+            self.refrescar(cx);
+            return;
+        }
+        let id = id_reloj_nuevo();
+        let n = opciones.len();
+        let fuente = Fuente::Encuesta {
+            id,
+            pregunta,
+            opciones,
+            color: parse_color(&v[2]).map(|c| c >> 8).unwrap_or(0x0A3D91),
+        };
+        self.encuesta = Some((id, Conteo::nueva()));
+        if let Some(m) = &self.motor {
+            m.poner_votos(id, vec![0; n]);
+        }
+        log::info!("Encuesta iniciada ({n} opciones)");
+        let existente = self
+            .proyecto
+            .escena()
+            .capas
+            .iter()
+            .find(|c| matches!(c.fuente, Fuente::Encuesta { .. }))
+            .map(|c| c.id);
+        match existente {
+            Some(i) => {
+                if let Some(c) = self.proyecto.capa_mut(i) {
+                    c.fuente = fuente;
+                    c.visible = true;
+                }
+                self.cambio(cx);
+            }
+            None => self.agregar_capa(
+                "Encuesta".into(),
+                fuente,
+                Rect {
+                    x: 0.56,
+                    y: 0.08,
+                    w: 0.4,
+                    h: 0.6,
+                },
+                Rect {
+                    x: 0.05,
+                    y: 0.12,
+                    w: 0.9,
+                    h: 0.4,
+                },
+                1.0,
+                cx,
+            ),
+        }
+        if !self.hay_chat() {
+            self.avisar("Agrega el chat de tu directo (+ → Chat) para que se cuenten los votos");
+        }
+    }
+
+    /// 0 = cerrar o reabrir la votación, 1 = votos a cero, 2 = mostrar u ocultar.
+    pub fn controlar_encuesta(&mut self, accion: u8, cx: &mut Context<Self>) {
+        let Some((id, opciones)) = self.encuesta_activa() else {
+            return;
+        };
+        if self.encuesta.as_ref().map(|e| e.0) != Some(id) {
+            self.encuesta = Some((id, Conteo::nueva()));
+        }
+        match accion {
+            0 => {
+                if let Some((_, c)) = self.encuesta.as_mut() {
+                    c.abierta = !c.abierta;
+                }
+            }
+            1 => {
+                if let Some((_, c)) = self.encuesta.as_mut() {
+                    c.reiniciar();
+                }
+                if let Some(m) = &self.motor {
+                    m.poner_votos(id, vec![0; opciones.len()]);
+                }
+            }
+            _ => {
+                let capa = self
+                    .proyecto
+                    .escena()
+                    .capas
+                    .iter()
+                    .find(|c| matches!(c.fuente, Fuente::Encuesta { .. }))
+                    .map(|c| c.id);
+                if let Some(c) = capa.and_then(|i| self.proyecto.capa_mut(i)) {
+                    c.visible = !c.visible;
+                }
+                self.cambio(cx);
+                return;
+            }
+        }
+        self.refrescar(cx);
+    }
+
+    /// Muestra en pantalla el mensaje `i` del panel (reemplaza al comentario anterior).
+    pub fn mostrar_comentario(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(m) = self.chat.get(i).cloned() else {
+            return;
+        };
+        let existente = self
+            .proyecto
+            .escena()
+            .capas
+            .iter()
+            .find_map(|c| match &c.fuente {
+                Fuente::Comentario { color, .. } => Some((c.id, *color)),
+                _ => None,
+            });
+        let fuente = |color: u32| Fuente::Comentario {
+            autor: m.autor.clone(),
+            texto: m.texto.clone(),
+            monto: m.monto.clone(),
+            color,
+        };
+        match existente {
+            Some((id, color)) => {
+                if let Some(c) = self.proyecto.capa_mut(id) {
+                    c.fuente = fuente(color);
+                    c.visible = true;
+                }
+                self.cambio(cx);
+            }
+            None => self.agregar_capa(
+                "Comentario del chat".into(),
+                fuente(0xC8102E),
+                Rect {
+                    x: 0.04,
+                    y: 0.52,
+                    w: 0.5,
+                    h: 0.34,
+                },
+                Rect {
+                    x: 0.04,
+                    y: 0.58,
+                    w: 0.92,
+                    h: 0.2,
+                },
+                1.0,
+                cx,
+            ),
+        }
+    }
+
+    /// Autor del comentario que está en pantalla, si hay uno visible.
+    pub fn comentario_visible(&self) -> Option<String> {
+        self.proyecto
+            .escena()
+            .capas
+            .iter()
+            .filter(|c| c.visible)
+            .find_map(|c| match &c.fuente {
+                Fuente::Comentario { autor, .. } => Some(autor.clone()),
+                _ => None,
+            })
+    }
+
+    pub fn quitar_comentario(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self
+            .proyecto
+            .escena()
+            .capas
+            .iter()
+            .filter(|c| matches!(c.fuente, Fuente::Comentario { .. }))
+            .map(|c| c.id)
+            .collect();
+        for i in ids {
+            if let Some(c) = self.proyecto.capa_mut(i) {
+                c.visible = false;
+            }
+        }
+        self.cambio(cx);
     }
 
     pub fn controlar_video(&mut self, ruta: &str, a: AccionVideo, cx: &mut Context<Self>) {

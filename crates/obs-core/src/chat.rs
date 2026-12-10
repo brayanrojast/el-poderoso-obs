@@ -108,6 +108,82 @@ const CSS_TWITCH: &str = r#"
 .chat-line__message, .chat-line__message * { font-size: 18px !important; line-height: 1.4 !important; }
 "#;
 
+/// Nombre del canal de mensajes entre la página del chat y la app.
+pub const CANAL_MENSAJES: &str = "poderosoChat";
+
+/// Mensaje leído del chat (lo manda el script que se inyecta en la página).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct MensajeChat {
+    pub id: String,
+    pub autor: String,
+    pub texto: String,
+    /// Monto del Superchat («$5.00»), si lo es.
+    #[serde(default)]
+    pub monto: Option<String>,
+}
+
+impl MensajeChat {
+    /// Lee el JSON que manda la página. Recorta textos muy largos.
+    pub fn de_json(s: &str) -> Option<MensajeChat> {
+        let mut m: MensajeChat = serde_json::from_str(s).ok()?;
+        let recortar = |t: &mut String, max: usize| {
+            *t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+            if t.chars().count() > max {
+                *t = t.chars().take(max).collect::<String>() + "…";
+            }
+        };
+        recortar(&mut m.autor, 60);
+        recortar(&mut m.texto, 400);
+        m.monto = m.monto.filter(|x| !x.trim().is_empty());
+        (!m.autor.is_empty() && (!m.texto.is_empty() || m.monto.is_some())).then_some(m)
+    }
+}
+
+/// Script que lee los mensajes nuevos del chat (YouTube o Twitch) y los manda a la app.
+pub const SCRIPT_LECTOR: &str = r#"(function(){
+if (window.__poderoso) return; window.__poderoso = true;
+var canal = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.poderosoChat;
+if (!canal) return;
+var n = 0;
+function texto(el){
+  if (!el) return '';
+  var s = '';
+  el.childNodes.forEach(function(c){
+    if (c.nodeType === 3) s += c.textContent;
+    else if (c.tagName === 'IMG') s += (c.getAttribute('alt') || '');
+    else s += texto(c);
+  });
+  return s;
+}
+function enviar(id, autor, msg, monto){
+  autor = (autor || '').trim(); msg = (msg || '').trim();
+  if (!autor || (!msg && !monto)) return;
+  canal.postMessage(JSON.stringify({id: id || ('m' + Date.now() + '-' + (++n)), autor: autor, texto: msg, monto: monto || null}));
+}
+function revisar(el){
+  if (!(el instanceof Element) || el.__poderoso) return;
+  var t = el.tagName.toLowerCase();
+  if (t === 'yt-live-chat-text-message-renderer' || t === 'yt-live-chat-paid-message-renderer') {
+    el.__poderoso = true;
+    var monto = el.querySelector('#purchase-amount');
+    enviar(el.id, texto(el.querySelector('#author-name')), texto(el.querySelector('#message')), monto ? monto.textContent.trim() : null);
+    return;
+  }
+  if (el.classList && el.classList.contains('chat-line__message')) {
+    el.__poderoso = true;
+    var cuerpo = el.querySelector('[data-a-target="chat-line-message-body"]') || el.querySelector('.message');
+    enviar(null, texto(el.querySelector('.chat-author__display-name')), texto(cuerpo), null);
+    return;
+  }
+  if (el.querySelectorAll) {
+    el.querySelectorAll('yt-live-chat-text-message-renderer, yt-live-chat-paid-message-renderer, .chat-line__message').forEach(revisar);
+  }
+}
+new MutationObserver(function(ms){ ms.forEach(function(m){ m.addedNodes.forEach(revisar); }); })
+  .observe(document.documentElement, {childList: true, subtree: true});
+revisar(document.documentElement);
+})();"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +211,27 @@ mod tests {
             yt(id)
         );
         assert_eq!(reconocer("https://www.youtube.com/@canal"), None);
+    }
+
+    #[test]
+    fn mensaje_desde_json() {
+        let m = MensajeChat::de_json(
+            r#"{"id":"a1","autor":"  Ana  ","texto":"Hola   desde\nCali","monto":null}"#,
+        )
+        .unwrap();
+        assert_eq!(m.autor, "Ana");
+        assert_eq!(m.texto, "Hola desde Cali");
+        assert_eq!(m.monto, None);
+        let s = MensajeChat::de_json(r#"{"id":"b","autor":"Luis","texto":"","monto":"$5.00"}"#)
+            .unwrap();
+        assert_eq!(s.monto.as_deref(), Some("$5.00"));
+        assert!(MensajeChat::de_json(r#"{"id":"c","autor":"","texto":"x"}"#).is_none());
+        assert!(MensajeChat::de_json("no es json").is_none());
+        let largo = format!(r#"{{"id":"d","autor":"x","texto":"{}"}}"#, "a".repeat(500));
+        assert_eq!(
+            MensajeChat::de_json(&largo).unwrap().texto.chars().count(),
+            401
+        );
     }
 
     #[test]

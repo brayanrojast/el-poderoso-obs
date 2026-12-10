@@ -105,12 +105,23 @@ impl Render for Estudio {
             .text_sm()
             .child(self.barra_titulo(&t, &oyente))
             // Vistas en caché: solo se vuelven a dibujar cuando avisan que cambiaron.
-            .when_some(lienzos, |d, v| {
-                d.child(
-                    AnyView::from(v)
-                        .cached(StyleRefinement::default().flex_1().min_h(px(0.)).w_full()),
-                )
-            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .when_some(lienzos, |d, v| {
+                        d.child(
+                            AnyView::from(v)
+                                .cached(StyleRefinement::default().flex_1().min_w(px(0.)).h_full()),
+                        )
+                    })
+                    .when(self.panel_chat && self.hay_chat(), |d| {
+                        d.child(self.panel_del_chat(&t, &oyente))
+                    }),
+            )
             .when_some(panel, |d, v| {
                 d.child(
                     AnyView::from(v)
@@ -319,6 +330,8 @@ fn icono_fuente(f: &Fuente) -> &'static str {
         Fuente::Temporizador { .. } => "timer",
         Fuente::Cuenta { .. } => "hourglass",
         Fuente::Video { .. } => "film",
+        Fuente::Comentario { .. } => "message-square",
+        Fuente::Encuesta { .. } => "activity",
     }
 }
 
@@ -615,6 +628,7 @@ impl Estudio {
                                     "Chat",
                                     "De tu directo de YouTube o Twitch",
                                 ),
+                                (14, "activity", "Encuesta", "El chat vota con 1, 2, 3…"),
                                 (4, "type", "Texto", "Títulos y avisos"),
                             ],
                         ),
@@ -1375,6 +1389,27 @@ impl Estudio {
                     .when(!self.historial.puede_rehacer(), |d| d.opacity(0.35))
                     .on_click(cx.listener(|this, _, _, cx| this.rehacer(cx))),
             )
+            .when(self.hay_chat(), |d| {
+                d.child(
+                    div()
+                        .id("boton-chat")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .h(px(26.))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(t.borde)
+                        .text_xs()
+                        .cursor_pointer()
+                        .when(self.panel_chat, |d| d.bg(t.seleccion))
+                        .child(ico("message-square", 14., t.tenue))
+                        .child("Chat")
+                        .on_click(cx.listener(|this, _, _, cx| this.alternar_panel_chat(cx))),
+                )
+            })
             .child(
                 div()
                     .id("proyector")
@@ -1826,6 +1861,205 @@ impl Estudio {
     }
 
     // ---------- Panel inferior ----------
+
+    /// Panel del chat: los mensajes (clic = mostrar en pantalla) y la encuesta.
+    fn panel_del_chat(&self, t: &Tema, cx: &Oyente) -> Div {
+        let mut lista = div()
+            .id("lista-chat")
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2();
+        if self.chat.is_empty() {
+            lista = lista.child(
+                div()
+                    .p_2()
+                    .text_xs()
+                    .text_color(t.tenue)
+                    .child("Aquí aparecen los mensajes del chat de tu directo. Haz clic en uno para mostrarlo en pantalla."),
+            );
+        }
+        // El más nuevo arriba.
+        let resalte = t.panel2;
+        for (i, m) in self.chat.iter().enumerate().rev().take(60) {
+            lista = lista.child(
+                div()
+                    .id(SharedString::from(format!("msg-{i}-{}", m.id)))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(resalte))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(t.acento)
+                                    .truncate()
+                                    .child(m.autor.clone()),
+                            )
+                            .when_some(m.monto.clone(), |d, monto| {
+                                d.child(
+                                    div()
+                                        .px_1()
+                                        .rounded_sm()
+                                        .bg(t.aviso)
+                                        .text_color(rgb(0x111418))
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(monto),
+                                )
+                            }),
+                    )
+                    .child(div().text_sm().child(m.texto.clone()))
+                    .on_click(
+                        cx.listener(move |this: &mut Estudio, _: &ClickEvent, _, cx| {
+                            this.mostrar_comentario(i, cx)
+                        }),
+                    ),
+            );
+        }
+        let mut cabeza = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .border_b_1()
+            .border_color(t.borde)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(ico("message-square", 14., t.tenue))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Chat en vivo"),
+                    )
+                    .child(
+                        chip_sel(t, "nueva-encuesta", "Encuesta…", false)
+                            .on_click(cx.listener(|this, _, _, _| this.pedir_encuesta())),
+                    ),
+            );
+        if let Some(autor) = self.comentario_visible() {
+            cabeza = cabeza.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .child(ico("eye", 14., t.vivo))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .child(format!("En pantalla: {autor}")),
+                    )
+                    .child(
+                        chip_sel(t, "quitar-comentario", "Quitar", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.quitar_comentario(cx))),
+                    ),
+            );
+        }
+        if let Some((pregunta, opciones, abierta, visible)) = self.estado_encuesta() {
+            let total: u32 = opciones.iter().map(|o| o.1).sum();
+            let mut bloque = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .bg(t.panel2)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .child(pregunta),
+                );
+            for (i, (nombre, v)) in opciones.into_iter().enumerate() {
+                let pct = if total > 0 { v * 100 / total } else { 0 };
+                bloque = bloque.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .text_xs()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .child(format!("{}. {nombre}", i + 1)),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .child(format!("{pct} % ({v})")),
+                        ),
+                );
+            }
+            bloque = bloque.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_1()
+                    .pt_1()
+                    .child(
+                        chip_sel(
+                            t,
+                            "enc-abrir",
+                            if abierta {
+                                "Cerrar votación"
+                            } else {
+                                "Reabrir"
+                            },
+                            !abierta,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.controlar_encuesta(0, cx))),
+                    )
+                    .child(
+                        chip_sel(t, "enc-cero", "A cero", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.controlar_encuesta(1, cx))),
+                    )
+                    .child(
+                        chip_sel(
+                            t,
+                            "enc-ver",
+                            if visible { "Ocultar" } else { "Mostrar" },
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.controlar_encuesta(2, cx))),
+                    ),
+            );
+            cabeza = cabeza.child(bloque);
+        }
+        div()
+            .w(px(320.))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(t.borde)
+            .bg(t.panel)
+            .child(cabeza)
+            .child(lista)
+    }
 
     fn dock(&self, t: &Tema, cx: &Oyente) -> impl IntoElement {
         div()

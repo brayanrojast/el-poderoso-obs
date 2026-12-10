@@ -32,6 +32,7 @@ actions!(
         AgregarTeams,
         AgregarCuenta,
         AgregarVideo,
+        AgregarEncuesta,
         AlternarVideo,
         AlternarTemporizador,
         Proyector,
@@ -111,6 +112,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
     en_estudio!(AgregarTeams, |e, cx| e.agregar_tipo(11, cx));
     en_estudio!(AgregarCuenta, |e, cx| e.agregar_tipo(12, cx));
     en_estudio!(AgregarVideo, |e, cx| e.agregar_tipo(13, cx));
+    en_estudio!(AgregarEncuesta, |e, cx| e.agregar_tipo(14, cx));
     en_estudio!(AlternarVideo, |e, cx| e.alternar_video(cx));
     en_estudio!(Proyector, |e, cx| e.alternar_proyector(cx));
     en_estudio!(AlternarTemporizador, |e, cx| e.alternar_temporizador(cx));
@@ -220,6 +222,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
                 ),
                 MenuItem::action("Video (MP4, MOV)…", AgregarVideo),
                 MenuItem::action("Chat de YouTube o Twitch…", AgregarChat),
+                MenuItem::action("Encuesta del chat…", AgregarEncuesta),
                 MenuItem::action("Invitado de Microsoft Teams…", AgregarTeams),
                 MenuItem::separator(),
                 MenuItem::action("Zócalo (nombre y cargo)…", AgregarZocalo),

@@ -8,19 +8,94 @@ use super::texturas::{self, ImagenCpu};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly};
+use objc2::runtime::ProtocolObject;
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSBackingStoreType, NSImage, NSWindow, NSWindowStyleMask};
 use objc2_foundation::{
-    NSError, NSNumber, NSObjectNSKeyValueCoding, NSPoint, NSRect, NSSize, NSString, NSTimer,
-    NSURLRequest, NSURL,
+    NSError, NSNumber, NSObject, NSObjectNSKeyValueCoding, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString, NSTimer, NSURLRequest, NSURL,
 };
-use objc2_web_kit::{WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
+use objc2_web_kit::{
+    WKScriptMessage, WKScriptMessageHandler, WKUserContentController, WKUserScript,
+    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
+};
+use obs_core::chat::{MensajeChat, CANAL_MENSAJES, SCRIPT_LECTOR};
+use std::collections::VecDeque;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Fotos por segundo de la página.
 const FPS: f64 = 10.0;
+
+/// Mensajes leídos de los chats (los últimos 300), numerados en orden de llegada.
+#[derive(Default)]
+pub struct BuzonChat {
+    mensajes: Mutex<VecDeque<(u64, MensajeChat)>>,
+    seq: AtomicU64,
+}
+
+impl BuzonChat {
+    fn poner(&self, m: MensajeChat) {
+        let Ok(mut g) = self.mensajes.lock() else {
+            return;
+        };
+        // YouTube a veces vuelve a dibujar mensajes viejos: no repetirlos.
+        if g.iter().any(|(_, x)| x.id == m.id) {
+            return;
+        }
+        let n = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        g.push_back((n, m));
+        while g.len() > 300 {
+            g.pop_front();
+        }
+    }
+
+    /// Mensajes con número mayor que `desde`, y el último número.
+    pub fn desde(&self, desde: u64) -> (Vec<MensajeChat>, u64) {
+        let ultimo = self.seq.load(Ordering::Relaxed);
+        let v = self
+            .mensajes
+            .lock()
+            .map(|g| {
+                g.iter()
+                    .filter(|(n, _)| *n > desde)
+                    .map(|(_, m)| m.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (v, ultimo)
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EPOLectorChat"]
+    #[ivars = Arc<BuzonChat>]
+    struct LectorChat;
+
+    unsafe impl NSObjectProtocol for LectorChat {}
+
+    unsafe impl WKScriptMessageHandler for LectorChat {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn recibir(&self, _c: &WKUserContentController, mensaje: &WKScriptMessage) {
+            let cuerpo = unsafe { mensaje.body() };
+            if let Some(s) = cuerpo.downcast_ref::<NSString>() {
+                if let Some(m) = MensajeChat::de_json(&s.to_string()) {
+                    self.ivars().poner(m);
+                }
+            }
+        }
+    }
+);
+
+impl LectorChat {
+    fn nuevo(mtm: MainThreadMarker, buzon: Arc<BuzonChat>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(buzon);
+        unsafe { msg_send![super(this), init] }
+    }
+}
 
 struct Compartido {
     ultima: Mutex<Option<Arc<ImagenCpu>>>,
@@ -48,7 +123,14 @@ pub fn dominio(url: &str) -> String {
 
 impl Navegador {
     /// `css`: estilos que se agregan a la página al cargar (vacío = ninguno).
-    pub fn abrir(url: &str, ancho: u32, alto: u32, css: &str) -> Result<Navegador, String> {
+    /// `lector`: si es un chat, dónde dejar los mensajes que se leen de la página.
+    pub fn abrir(
+        url: &str,
+        ancho: u32,
+        alto: u32,
+        css: &str,
+        lector: Option<Arc<BuzonChat>>,
+    ) -> Result<Navegador, String> {
         let url = url.trim().to_string();
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err("la dirección debe empezar con https://".into());
@@ -66,7 +148,7 @@ impl Navegador {
             let Some(mtm) = MainThreadMarker::new() else {
                 return;
             };
-            if let Err(e) = crear(mtm, &url, ancho, alto, &css, c) {
+            if let Err(e) = crear(mtm, &url, ancho, alto, &css, lector, c) {
                 log::warn!("Navegador ({}): {e}", dominio(&url));
             }
         });
@@ -101,6 +183,7 @@ fn crear(
     ancho: u32,
     alto: u32,
     css: &str,
+    lector: Option<Arc<BuzonChat>>,
     c: Arc<Compartido>,
 ) -> Result<(), String> {
     let marco = NSRect::new(
@@ -127,6 +210,24 @@ fn crear(
     ventana.setFrameOrigin(NSPoint::new(-30000.0, -30000.0));
 
     let config = unsafe { WKWebViewConfiguration::new(mtm) };
+    let con_lector = lector.is_some();
+    if let Some(buzon) = lector {
+        let control = unsafe { config.userContentController() };
+        let l = LectorChat::nuevo(mtm, buzon);
+        unsafe {
+            control.addScriptMessageHandler_name(
+                ProtocolObject::from_ref(&*l),
+                &NSString::from_str(CANAL_MENSAJES),
+            );
+            let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(SCRIPT_LECTOR),
+                WKUserScriptInjectionTime::AtDocumentEnd,
+                true,
+            );
+            control.addUserScript(&script);
+        }
+    }
     if !css.trim().is_empty() {
         // Se agrega una hoja de estilos al terminar de cargar (y se vuelve a poner si la página la quita).
         let js = format!(
@@ -166,6 +267,15 @@ fn crear(
     let tick = RcBlock::new(move |timer: NonNull<NSTimer>| {
         if !c.viva.load(Ordering::Relaxed) {
             unsafe { timer.as_ref().invalidate() };
+            if con_lector {
+                // El controlador retiene al lector: soltarlo para que no quede vivo.
+                unsafe {
+                    web_t
+                        .configuration()
+                        .userContentController()
+                        .removeScriptMessageHandlerForName(&NSString::from_str(CANAL_MENSAJES))
+                };
+            }
             ventana_t.orderOut(None);
             ventana_t.setContentView(None);
             ventana_t.close();

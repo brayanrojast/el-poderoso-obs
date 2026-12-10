@@ -6,6 +6,7 @@ pub mod audio;
 pub mod chat;
 pub mod clock;
 pub mod diagnostico;
+pub mod encuesta;
 pub mod flv;
 pub mod h264;
 pub mod historial;

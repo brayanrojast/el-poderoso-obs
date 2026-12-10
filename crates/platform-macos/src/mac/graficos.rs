@@ -253,6 +253,163 @@ pub fn temporizador(etiqueta: &str, ms: i64, rgb: u32) -> Result<ImagenCpu, Stri
     Ok(hoja.fin())
 }
 
+/// Parte un texto en líneas que entren en `ancho` píxeles (como máximo `max` líneas, con «…»).
+fn envolver(texto: &str, gruesa: bool, tamano: f32, ancho: f64, max: usize) -> Vec<String> {
+    let mide = |t: &str| {
+        linea(t, gruesa, tamano, BLANCO)
+            .map(|l| l.ancho)
+            .unwrap_or(0.0)
+    };
+    let mut lineas: Vec<String> = Vec::new();
+    let mut actual = String::new();
+    for palabra in texto.split_whitespace() {
+        let prueba = if actual.is_empty() {
+            palabra.to_string()
+        } else {
+            format!("{actual} {palabra}")
+        };
+        if mide(&prueba) <= ancho || actual.is_empty() {
+            actual = prueba;
+        } else {
+            lineas.push(std::mem::take(&mut actual));
+            actual = palabra.to_string();
+        }
+    }
+    if !actual.is_empty() {
+        lineas.push(actual);
+    }
+    if lineas.len() > max {
+        lineas.truncate(max);
+        if let Some(u) = lineas.last_mut() {
+            while !u.is_empty() && mide(&format!("{u}…")) > ancho {
+                u.pop();
+            }
+            u.push('…');
+        }
+    }
+    // Una palabra sola más ancha que todo (un link largo): se corta.
+    for l in lineas.iter_mut() {
+        while l.chars().count() > 1 && mide(l) > ancho {
+            l.pop();
+        }
+    }
+    lineas
+}
+
+/// Comentario del chat en pantalla: el nombre en una franja de color y el mensaje debajo.
+pub fn comentario(
+    autor: &str,
+    texto: &str,
+    monto: Option<&str>,
+    rgb: u32,
+) -> Result<ImagenCpu, String> {
+    let w = 1100.0;
+    let pad = 36.0;
+    let acento = 12.0;
+    let a = linea(autor, true, 42.0, BLANCO).ok_or("texto inválido")?;
+    let m = match monto {
+        Some(m) => Some(linea(m, true, 38.0, TINTA).ok_or("texto inválido")?),
+        None => None,
+    };
+    let ancho_texto = w - 2.0 * pad - acento;
+    let lineas = envolver(texto, false, 44.0, ancho_texto, 5);
+    let (h1, alto_linea) = (80.0, 58.0);
+    let h2 = if lineas.is_empty() {
+        0.0
+    } else {
+        lineas.len() as f64 * alto_linea + 36.0
+    };
+    let mut hoja = Hoja::nueva(w as usize, (h1 + h2) as usize);
+    hoja.con(|ctx, alto| {
+        caja(ctx, alto, 0.0, 0.0, w, h1, opaco(rgb));
+        caja(ctx, alto, 0.0, 0.0, acento, h1 + h2, BLANCO);
+        escribir(ctx, alto, &a, acento + pad, 0.0, h1);
+        if let Some(m) = &m {
+            let bw = m.ancho + 36.0;
+            caja(ctx, alto, w - bw - 18.0, 14.0, bw, h1 - 28.0, 0xFFD23FFF);
+            escribir(ctx, alto, m, w - bw, 14.0, h1 - 28.0);
+        }
+        if h2 > 0.0 {
+            caja(ctx, alto, acento, h1, w - acento, h2, 0xFFFFFFF5);
+            for (i, l) in lineas.iter().enumerate() {
+                if let Some(l) = linea(l, false, 44.0, TINTA) {
+                    let y = h1 + 18.0 + i as f64 * alto_linea;
+                    escribir(ctx, alto, &l, acento + pad, y, alto_linea);
+                }
+            }
+        }
+    });
+    Ok(hoja.fin())
+}
+
+/// Encuesta: la pregunta arriba y una barra por opción con su porcentaje.
+pub fn encuesta(
+    pregunta: &str,
+    opciones: &[String],
+    votos: &[u32],
+    rgb: u32,
+) -> Result<ImagenCpu, String> {
+    let w = 1000.0;
+    let pad = 32.0;
+    let total: u32 = votos.iter().sum();
+    let preg = envolver(pregunta, true, 46.0, w - 2.0 * pad, 2);
+    let alto_preg = 60.0;
+    let h_cab = preg.len().max(1) as f64 * alto_preg + 32.0;
+    let h_op = 84.0;
+    let sep = 10.0;
+    let h_pie = 64.0;
+    let n = opciones.len().max(1);
+    let h = h_cab + sep + n as f64 * (h_op + sep) + h_pie;
+    let mut hoja = Hoja::nueva(w as usize, h as usize);
+    hoja.con(|ctx, alto| {
+        caja(ctx, alto, 0.0, 0.0, w, h_cab, opaco(rgb));
+        for (i, l) in preg.iter().enumerate() {
+            if let Some(l) = linea(l, true, 46.0, BLANCO) {
+                escribir(ctx, alto, &l, pad, 16.0 + i as f64 * alto_preg, alto_preg);
+            }
+        }
+        for (i, o) in opciones.iter().enumerate() {
+            let y = h_cab + sep + i as f64 * (h_op + sep);
+            let v = votos.get(i).copied().unwrap_or(0);
+            let frac = if total > 0 {
+                v as f64 / total as f64
+            } else {
+                0.0
+            };
+            caja(ctx, alto, 0.0, y, w, h_op, OSCURO);
+            // Barra del porcentaje (color del canal, más suave).
+            let barra = (rgb << 8) | 0xB0;
+            caja(ctx, alto, 0.0, y, w * frac, h_op, barra);
+            caja(ctx, alto, 0.0, y, 84.0, h_op, opaco(rgb));
+            if let Some(num) = linea(&(i + 1).to_string(), true, 48.0, BLANCO) {
+                escribir(ctx, alto, &num, (84.0 - num.ancho) / 2.0, y, h_op);
+            }
+            let pct = format!("{:.0} %  ({v})", frac * 100.0);
+            let p = linea(&pct, true, 38.0, BLANCO);
+            let ancho_pct = p.as_ref().map(|p| p.ancho).unwrap_or(0.0);
+            let nombre = envolver(o, false, 40.0, w - 84.0 - 2.0 * pad - ancho_pct - 20.0, 1);
+            if let Some(l) = nombre.first().and_then(|t| linea(t, false, 40.0, BLANCO)) {
+                escribir(ctx, alto, &l, 84.0 + pad, y, h_op);
+            }
+            if let Some(p) = p {
+                escribir(ctx, alto, &p, w - pad - p.ancho, y, h_op);
+            }
+        }
+        let y = h - h_pie;
+        caja(ctx, alto, 0.0, y, w, h_pie, OSCURO);
+        let lista: Vec<String> = (1..=opciones.len()).map(|i| i.to_string()).collect();
+        let pie = format!(
+            "Escribe {} en el chat · {total} {}",
+            lista.join(", "),
+            if total == 1 { "voto" } else { "votos" }
+        );
+        if let Some(l) = linea(&pie, false, 32.0, 0xFFFFFFCC) {
+            escribir(ctx, alto, &l, pad, y, h_pie);
+        }
+    });
+    Ok(hoja.fin())
+}
+
 /// Fondo de la pantalla de espera: degradado vertical del color del canal hacia casi negro.
 /// Es chico: la GPU lo estira a pantalla completa y queda suave.
 pub fn fondo_cuenta(rgb: u32) -> ImagenCpu {

@@ -7,7 +7,7 @@ use super::encoder_video::EncoderVideo;
 use super::entrada_audio::EntradaAudio;
 use super::gpu::Gpu;
 use super::graficos;
-use super::navegador::{self, Navegador};
+use super::navegador::{self, BuzonChat, Navegador};
 use super::pantalla::Captura;
 use super::presentacion::Presentacion;
 use super::ranura::Ranura;
@@ -46,6 +46,8 @@ pub enum ClaveFuente {
     Temporizador(u64, String, u32, u32),
     Cuenta(u64, String, u32, u32),
     Video(String),
+    Comentario(String, String, Option<String>, u32),
+    Encuesta(u64, String, Vec<String>, u32),
 }
 
 /// URL que no se muestra completa en los logs (lleva tokens de alertas o chat).
@@ -108,6 +110,18 @@ impl ClaveFuente {
                 ..
             } => ClaveFuente::Cuenta(*id, titulo.clone(), *segundos, *color),
             Fuente::Video { ruta } => ClaveFuente::Video(ruta.clone()),
+            Fuente::Comentario {
+                autor,
+                texto,
+                monto,
+                color,
+            } => ClaveFuente::Comentario(autor.clone(), texto.clone(), monto.clone(), *color),
+            Fuente::Encuesta {
+                id,
+                pregunta,
+                opciones,
+                color,
+            } => ClaveFuente::Encuesta(*id, pregunta.clone(), opciones.clone(), *color),
         }
     }
 }
@@ -130,6 +144,14 @@ enum Viva {
     /// Pantalla de espera a pantalla completa.
     Cuenta(CuentaViva),
     Video(Video),
+    /// Encuesta: id, pregunta, opciones, color y la última imagen (con los votos que dibuja).
+    Encuesta(
+        u64,
+        String,
+        Vec<String>,
+        u32,
+        Mutex<Option<(Vec<u32>, Arc<ImagenCpu>)>>,
+    ),
     /// GIF animado: cuadros con su duración, y cuándo empezó.
     Animada(Vec<(Arc<ImagenCpu>, f32)>, f32, std::time::Instant),
 }
@@ -265,6 +287,10 @@ struct Fuentes {
     relojes: HashMap<u64, EstadoReloj>,
     /// Entrada de audio de los videos (se fija al crear el motor).
     media: Option<Arc<EntradaMedia>>,
+    /// Donde los chats dejan los mensajes que leen.
+    chat: Arc<BuzonChat>,
+    /// Votos de cada encuesta (por id).
+    votos: HashMap<u64, Vec<u32>>,
 }
 
 impl Fuentes {
@@ -331,6 +357,19 @@ impl Fuentes {
             Viva::Cintillo(c) => Some(OrigenCapa::Imagen(c.tira.clone())),
             Viva::Cuenta(c) => self.texto_cuenta(c).map(OrigenCapa::Imagen),
             Viva::Video(v) => v.cuadro().map(OrigenCapa::Pixel),
+            Viva::Encuesta(id, pregunta, opciones, color, cache) => {
+                let votos = self
+                    .votos
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| vec![0; opciones.len()]);
+                let mut g = cache.lock().ok()?;
+                if g.as_ref().map(|c| c.0 != votos).unwrap_or(true) {
+                    let img = graficos::encuesta(pregunta, opciones, &votos, *color).ok()?;
+                    *g = Some((votos, Arc::new(img)));
+                }
+                g.as_ref().map(|c| OrigenCapa::Imagen(c.1.clone()))
+            }
             Viva::Temporizador(id, etiqueta, segundos, color, cache) => {
                 let ms = self.ms_reloj(*id, *segundos);
                 let clave = format!("{}{}", graficos::formato_tiempo(ms), ms <= 10_000);
@@ -357,6 +396,11 @@ impl Fuentes {
             Viva::Cintillo(_) => Some(graficos::ANCHO_CINTILLO / graficos::ALTO_CINTILLO),
             Viva::Cuenta(_) => Some(16.0 / 9.0),
             Viva::Video(v) => v.aspecto(),
+            Viva::Encuesta(_, _, _, _, cache) => cache
+                .lock()
+                .ok()?
+                .as_ref()
+                .map(|(_, i)| i.ancho as f32 / i.alto.max(1) as f32),
             Viva::Temporizador(_, _, _, _, cache) => cache
                 .lock()
                 .ok()?
@@ -608,6 +652,17 @@ impl Motor {
             AccionReloj::Reiniciar => *r = EstadoReloj::nuevo(segundos),
             AccionReloj::Sumar(s) => r.restante_ms += s * 1000,
         }
+    }
+
+    /// Mensajes de chat nuevos (después de `desde`) y el número del último.
+    pub fn chat_desde(&self, desde: u64) -> (Vec<obs_core::chat::MensajeChat>, u64) {
+        let buzon = self.fuentes.lock().unwrap().chat.clone();
+        buzon.desde(desde)
+    }
+
+    /// Votos actuales de una encuesta (el motor redibuja sus barras).
+    pub fn poner_votos(&self, id: u64, votos: Vec<u32>) {
+        self.fuentes.lock().unwrap().votos.insert(id, votos);
     }
 
     /// Controla un video (reproducir, pausar, saltar…).
@@ -1017,6 +1072,22 @@ fn hilo_fuentes(
                         )
                     })
                 }
+                ClaveFuente::Comentario(autor, texto, monto, color) => {
+                    graficos::comentario(autor, texto, monto.as_deref(), *color)
+                        .map(|i| Viva::Imagen(Arc::new(i)))
+                }
+                ClaveFuente::Encuesta(id, pregunta, opciones, color) => {
+                    let n = opciones.len();
+                    graficos::encuesta(pregunta, opciones, &vec![0; n], *color).map(|i| {
+                        Viva::Encuesta(
+                            *id,
+                            pregunta.clone(),
+                            opciones.clone(),
+                            *color,
+                            Mutex::new(Some((vec![0; n], Arc::new(i)))),
+                        )
+                    })
+                }
                 ClaveFuente::Video(ruta) => {
                     let media = fuentes.lock().unwrap().media.clone();
                     match media {
@@ -1040,7 +1111,12 @@ fn hilo_fuentes(
                 } => texturas::renderizar_texto(texto, *tamano as f32 / 10.0, *color, *fondo)
                     .map(|i| Viva::Imagen(Arc::new(i))),
                 ClaveFuente::Navegador(url, ancho, alto, css) => {
-                    Navegador::abrir(&url.0, *ancho, *alto, css).map(Viva::Navegador)
+                    // Solo las páginas de chat reconocidas llevan el lector de mensajes.
+                    let es_chat = obs_core::chat::reconocer(&url.0)
+                        .map(|c| c.url() == url.0)
+                        .unwrap_or(false);
+                    let lector = es_chat.then(|| fuentes.lock().unwrap().chat.clone());
+                    Navegador::abrir(&url.0, *ancho, *alto, css, lector).map(Viva::Navegador)
                 }
             };
             let mut g = fuentes.lock().unwrap();

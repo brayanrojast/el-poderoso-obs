@@ -132,6 +132,21 @@ pub enum Fuente {
         segundos: u32,
         color: u32,
     },
+    /// Comentario del chat en pantalla (se elige en el panel del chat).
+    Comentario {
+        autor: String,
+        texto: String,
+        #[serde(default)]
+        monto: Option<String>,
+        color: u32,
+    },
+    /// Encuesta del chat con barras en vivo. `id` identifica sus votos en el motor.
+    Encuesta {
+        id: u64,
+        pregunta: String,
+        opciones: Vec<String>,
+        color: u32,
+    },
     /// Video (MP4, MOV, M4V) con su audio; se controla desde la barra de la app.
     Video {
         ruta: String,
@@ -172,6 +187,8 @@ impl Fuente {
             Fuente::Temporizador { .. } => "◷",
             Fuente::Cuenta { .. } => "⏱",
             Fuente::Video { .. } => "▶",
+            Fuente::Comentario { .. } => "❝",
+            Fuente::Encuesta { .. } => "▥",
         }
     }
 
@@ -189,6 +206,8 @@ impl Fuente {
             Fuente::Temporizador { .. } => "Temporizador",
             Fuente::Cuenta { .. } => "Cuenta regresiva",
             Fuente::Video { .. } => "Video",
+            Fuente::Comentario { .. } => "Comentario del chat",
+            Fuente::Encuesta { .. } => "Encuesta",
         }
     }
 }
