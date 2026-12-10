@@ -111,6 +111,27 @@ pub enum Fuente {
         ruta: String,
         pagina: u32,
     },
+    /// Zócalo (lower third): nombre y cargo. `color` = 0xRRGGBB.
+    Zocalo {
+        nombre: String,
+        cargo: String,
+        color: u32,
+    },
+    /// Cintillo de noticias que se desplaza. Titulares separados por línea o `|`.
+    Cintillo {
+        titulo: String,
+        texto: String,
+        color: u32,
+        /// Píxeles por segundo (referencia 1080p).
+        velocidad: u32,
+    },
+    /// Temporizador de debate. `id` identifica su estado (corriendo, pausado) en el motor.
+    Temporizador {
+        id: u64,
+        etiqueta: String,
+        segundos: u32,
+        color: u32,
+    },
     /// Página web (alertas, chat). La URL puede llevar un token privado: no escribirla en logs.
     Navegador {
         url: String,
@@ -132,6 +153,9 @@ impl Fuente {
             Fuente::Texto { .. } => "T",
             Fuente::Navegador { .. } => "◍",
             Fuente::Presentacion { .. } => "▤",
+            Fuente::Zocalo { .. } => "▁",
+            Fuente::Cintillo { .. } => "»",
+            Fuente::Temporizador { .. } => "◷",
         }
     }
 
@@ -144,6 +168,9 @@ impl Fuente {
             Fuente::Texto { .. } => "Texto",
             Fuente::Navegador { .. } => "Navegador",
             Fuente::Presentacion { .. } => "Presentación",
+            Fuente::Zocalo { .. } => "Zócalo",
+            Fuente::Cintillo { .. } => "Cintillo",
+            Fuente::Temporizador { .. } => "Temporizador",
         }
     }
 }

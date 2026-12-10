@@ -13,6 +13,7 @@ use gpui::{
 };
 use obs_core::proyecto::{Fuente, Lienzo, Tema as TemaProyecto};
 use obs_core::publisher::EstadoDestino;
+use platform_macos::AccionReloj;
 use std::sync::atomic::Ordering;
 
 const ALTO_DOCK: f32 = 300.;
@@ -296,6 +297,9 @@ fn icono_fuente(f: &Fuente) -> &'static str {
         Fuente::Texto { .. } => "type",
         Fuente::Navegador { .. } => "globe",
         Fuente::Presentacion { .. } => "presentation",
+        Fuente::Zocalo { .. } => "id-card",
+        Fuente::Cintillo { .. } => "newspaper",
+        Fuente::Temporizador { .. } => "timer",
     }
 }
 
@@ -545,41 +549,77 @@ impl Estudio {
             );
         match em {
             Emergente::Fuentes(p) => {
-                let tipos: [(&'static str, &'static str, &'static str); 8] = [
-                    ("monitor", "Pantalla", "Todo lo que se ve en un monitor"),
-                    ("app-window", "Ventana", "Solo una app"),
-                    ("video", "Cámara", "Webcam o cámara externa"),
-                    ("image", "Imagen", "PNG o JPG: logos, marcos, fondos"),
-                    ("type", "Texto", "Títulos y avisos"),
-                    ("globe", "Navegador", "Alertas, chat o cualquier página web"),
-                    ("presentation", "Presentación", "PDF, PowerPoint o Keynote"),
-                    (
-                        "message-square",
-                        "Chat",
-                        "De tu directo de YouTube o Twitch",
-                    ),
+                // (índice para agregar_tipo, icono, nombre, detalle), en secciones con título.
+                type Tipo = (usize, &'static str, &'static str, &'static str);
+                let columnas: [&[(&'static str, &[Tipo])]; 2] = [
+                    &[
+                        (
+                            "CAPTURA",
+                            &[
+                                (0, "monitor", "Pantalla", "Todo lo que se ve en un monitor"),
+                                (1, "app-window", "Ventana", "Solo una app"),
+                                (2, "video", "Cámara", "Webcam o cámara externa"),
+                                (11, "users", "Invitado de Teams", "La ventana de tu reunión"),
+                            ],
+                        ),
+                        (
+                            "MATERIAL",
+                            &[
+                                (
+                                    6,
+                                    "presentation",
+                                    "Presentación",
+                                    "PDF, PowerPoint o Keynote",
+                                ),
+                                (3, "image", "Imagen o GIF", "Logos, fondos, GIF animados"),
+                                (5, "globe", "Navegador", "Alertas o cualquier página web"),
+                            ],
+                        ),
+                    ],
+                    &[
+                        (
+                            "NOTICIERO",
+                            &[
+                                (8, "id-card", "Zócalo", "Nombre y cargo del invitado"),
+                                (9, "newspaper", "Cintillo", "Titulares que pasan abajo"),
+                                (10, "timer", "Temporizador", "Tiempo de cada candidato"),
+                            ],
+                        ),
+                        (
+                            "TEXTO Y CHAT",
+                            &[
+                                (
+                                    7,
+                                    "message-square",
+                                    "Chat",
+                                    "De tu directo de YouTube o Twitch",
+                                ),
+                                (4, "type", "Texto", "Títulos y avisos"),
+                            ],
+                        ),
+                    ],
                 ];
-                let menu = caja_menu(t, 270.)
-                    .child(
-                        div()
-                            .px_3()
-                            .pt_2()
-                            .pb_1()
-                            .text_xs()
-                            .text_color(t.tenue)
-                            .child("Agregar a la escena"),
-                    )
-                    .children(
-                        tipos
-                            .iter()
-                            .enumerate()
-                            .map(|(i, (icono, nombre, detalle))| {
+                let columna = |secciones: &[(&'static str, &[Tipo])], cx: &mut Context<Self>| {
+                    let mut d = div().flex_1().flex().flex_col();
+                    for (titulo, tipos) in secciones {
+                        d = d.child(
+                            div()
+                                .px_3()
+                                .pt_2()
+                                .pb_1()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.tenue)
+                                .child(*titulo),
+                        );
+                        for (i, icono, nombre, detalle) in tipos.iter().copied() {
+                            d = d.child(
                                 item_menu(
                                     t,
                                     format!("tipo-{i}"),
-                                    Some(*icono),
-                                    *nombre,
-                                    Some(*detalle),
+                                    Some(icono),
+                                    nombre,
+                                    Some(detalle),
                                     false,
                                 )
                                 .on_click(cx.listener(
@@ -587,8 +627,31 @@ impl Estudio {
                                         this.cerrar_emergente(cx);
                                         this.agregar_tipo(i, cx);
                                     },
-                                ))
-                            }),
+                                )),
+                            );
+                        }
+                    }
+                    d
+                };
+                let izquierda = columna(columnas[0], cx);
+                let derecha = columna(columnas[1], cx);
+                let menu = caja_menu(t, 560.)
+                    .child(
+                        div()
+                            .px_3()
+                            .pt_2()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.texto)
+                            .child("Agregar a la escena"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_1()
+                            .child(izquierda)
+                            .child(derecha),
                     );
                 fondo
                     .child(
@@ -1362,6 +1425,50 @@ impl Estudio {
                     .when(vertical, |d| d.child(self.lienzo(Lienzo::Vertical, t, cx).w(relative(0.24)))),
             )
             .when(self.seleccion.is_some(), |d| d.child(self.barra_colocar(t, cx)))
+            .children(self.temporizadores().into_iter().map(|(capa, id, seg, etiqueta, corre, ms)| {
+                let accion = move |a: fn() -> AccionReloj| {
+                    cx.listener(move |this: &mut Estudio, _: &ClickEvent, _, cx| {
+                        this.controlar_temporizador(id, seg, a(), cx)
+                    })
+                };
+                let color = if ms <= 0 {
+                    t.vivo
+                } else if ms <= 10_000 {
+                    t.aviso
+                } else {
+                    t.texto
+                };
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_center()
+                    .items_center()
+                    .gap_2()
+                    .child(ico("timer", 14., t.tenue))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.tenue)
+                            .max_w(px(200.))
+                            .truncate()
+                            .child(if etiqueta.is_empty() { "Temporizador".to_string() } else { etiqueta }),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(64.))
+                            .text_center()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color)
+                            .child(formato_tiempo(ms)),
+                    )
+                    .child(
+                        chip_sel(t, format!("reloj-alt-{capa}"), if corre { "Pausar" } else { "Iniciar" }, corre)
+                            .on_click(accion(|| AccionReloj::Alternar)),
+                    )
+                    .child(chip_sel(t, format!("reloj-menos-{capa}"), "−30 s", false).on_click(accion(|| AccionReloj::Sumar(-30))))
+                    .child(chip_sel(t, format!("reloj-mas-{capa}"), "+30 s", false).on_click(accion(|| AccionReloj::Sumar(30))))
+                    .child(chip_sel(t, format!("reloj-rei-{capa}"), "Reiniciar", false).on_click(accion(|| AccionReloj::Reiniciar)))
+            }))
             .when_some(self.estado_presentacion(), |d, (pag, total, nombre)| {
                 d.child(
                     div()
@@ -1736,6 +1843,12 @@ impl Estudio {
             .map(|c| &c.fuente);
         let es_texto = matches!(fuente_sel, Some(Fuente::Texto { .. }));
         let es_navegador = matches!(fuente_sel, Some(Fuente::Navegador { .. }));
+        let grafico = match fuente_sel {
+            Some(Fuente::Zocalo { .. }) => Some(ui::Grafico::Zocalo),
+            Some(Fuente::Cintillo { .. }) => Some(ui::Grafico::Cintillo),
+            Some(Fuente::Temporizador { .. }) => Some(ui::Grafico::Temporizador),
+            _ => None,
+        };
         let atenuar = |b: Stateful<Div>| b.when(sel.is_none(), |d| d.opacity(0.35));
         let acciones = vec![
             icono_boton(t, "add-fuente", "plus")
@@ -1769,7 +1882,9 @@ impl Estudio {
             atenuar(icono_boton(t, "ren", "pencil"))
                 .on_click(cx.listener(move |this, _, _, _| {
                     if let Some(id) = this.seleccion {
-                        if es_texto {
+                        if let Some(g) = grafico {
+                            this.pedir_grafico(g, Some(id))
+                        } else if es_texto {
                             this.pedir_texto(Some(id))
                         } else if es_navegador {
                             this.pedir_navegador(Some(id))
@@ -2577,4 +2692,11 @@ fn cv(pb: &platform_macos::PixelBuffer) -> core_video::pixel_buffer::CVPixelBuff
     use core_foundation::base::TCFType;
     // SAFETY: el puntero es un CVPixelBuffer válido; wrap_under_get_rule suma su propia referencia.
     unsafe { core_video::pixel_buffer::CVPixelBuffer::wrap_under_get_rule(pb.como_ptr() as _) }
+}
+
+/// "m:ss" (o "-m:ss" pasado el tiempo), igual que en el video.
+fn formato_tiempo(ms: i64) -> String {
+    let neg = ms < 0;
+    let s = if neg { (-ms) / 1000 } else { (ms + 999) / 1000 };
+    format!("{}{}:{:02}", if neg { "-" } else { "" }, s / 60, s % 60)
 }

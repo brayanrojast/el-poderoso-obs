@@ -114,13 +114,22 @@ jobs:
         env:
           DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
         run: |
-          vpk upload github \
-            --repoUrl "$REPO_DESCARGAS" \
-            --token "$DESCARGAS_TOKEN" \
-            --publish \
-            --releaseName "El poderoso OBS $VERSION" \
-            --tag "v$VERSION" \
-            -o Releases
+          # GitHub a veces corta la conexión: reintentar (con --merge, por si quedó a medias).
+          subir() {
+            vpk upload github \
+              --repoUrl "$REPO_DESCARGAS" \
+              --token "$DESCARGAS_TOKEN" \
+              --publish \
+              --releaseName "El poderoso OBS $VERSION" \
+              --tag "v$VERSION" \
+              -o Releases "$@"
+          }
+          subir && exit 0
+          for i in 1 2; do
+            echo "Reintento $i en 30 s…"; sleep 30
+            subir --merge && exit 0
+          done
+          exit 1
 
       - name: Borrar keychain temporal
         if: always()

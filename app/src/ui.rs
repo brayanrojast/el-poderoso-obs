@@ -10,7 +10,7 @@ use platform_macos::camara::{self, InfoDispositivo};
 use platform_macos::dialogos::{self, Campo};
 use platform_macos::pantalla::{self, InfoPantalla, InfoVentana};
 use platform_macos::permisos::{self, Permiso};
-use platform_macos::{llavero, Motor};
+use platform_macos::{llavero, AccionReloj, Motor};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -23,13 +23,17 @@ use std::time::{Duration, Instant};
 pub enum Pendiente {
     ListaPantallas(Receiver<Result<Vec<InfoPantalla>, String>>),
     ListaVentanas(Receiver<Result<Vec<InfoVentana>, String>>),
+    ListaTeams(Receiver<Result<Vec<InfoVentana>, String>>),
     ElegirPantalla(Vec<InfoPantalla>, Receiver<Option<usize>>),
     ElegirVentana(Vec<InfoVentana>, Receiver<Option<usize>>),
+    ElegirTeams(Vec<InfoVentana>, Receiver<Option<usize>>),
     ElegirCamara(Vec<InfoDispositivo>, Receiver<Option<usize>>),
     ElegirMicrofono(Vec<InfoDispositivo>, Receiver<Option<usize>>),
     Texto(Option<u64>, Receiver<Option<Vec<String>>>),
     Navegador(Option<u64>, Receiver<Option<Vec<String>>>),
     Chat(Receiver<Option<Vec<String>>>),
+    /// Zócalo, cintillo o temporizador (nuevo o editado).
+    Grafico(Grafico, Option<u64>, Receiver<Option<Vec<String>>>),
     PresetDestino(Receiver<Option<usize>>),
     FormDestino(Option<u64>, Lienzo, Receiver<Option<Vec<String>>>),
     BorrarDestino(u64, Receiver<bool>),
@@ -37,6 +41,25 @@ pub enum Pendiente {
     BorrarEscena(usize, Receiver<bool>),
     RenombrarCapa(u64, Receiver<Option<Vec<String>>>),
 }
+
+/// Gráficos de noticiero.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Grafico {
+    Zocalo,
+    Cintillo,
+    Temporizador,
+}
+
+/// Colores de partido/canal sugeridos para los gráficos (nombre, 0xRRGGBB).
+pub const COLORES_GRAFICOS: &[(&str, u32)] = &[
+    ("Rojo", 0xC8102E),
+    ("Azul", 0x0A3D91),
+    ("Verde", 0x00843D),
+    ("Naranja", 0xE87722),
+    ("Morado", 0x5B2C83),
+    ("Amarillo", 0xE0A800),
+    ("Gris", 0x333A44),
+];
 
 /// Plataformas sugeridas al agregar un destino.
 pub const PRESETS: &[(&str, &str, Lienzo)] = &[
@@ -407,6 +430,10 @@ impl Estudio {
         if self.atender_pendientes(cx) {
             redibujar = true;
         }
+        // Temporizadores corriendo: actualizar sus controles.
+        if self.tics.is_multiple_of(5) && self.temporizadores().iter().any(|t| t.4) {
+            redibujar = true;
+        }
         if redibujar {
             self.refrescar(cx);
         } else {
@@ -497,6 +524,49 @@ impl Estudio {
                 }
                 None
             }
+            Pendiente::ListaTeams(rx) => {
+                let r = match rx.try_recv() {
+                    Ok(r) => r,
+                    Err(TryRecvError::Empty) => return Some(Pendiente::ListaTeams(rx)),
+                    Err(_) => return None,
+                };
+                match r {
+                    // Una sola ventana de Teams: agregarla directo.
+                    Ok(l) if l.len() == 1 => self.agregar_ventana_teams(&l[0], cx),
+                    Ok(l) if !l.is_empty() => {
+                        let ops = l
+                            .iter()
+                            .map(|v| {
+                                if v.titulo.is_empty() {
+                                    v.app.clone()
+                                } else {
+                                    v.titulo.clone()
+                                }
+                            })
+                            .collect();
+                        let rx = dialogos::elegir(
+                            "Invitado de Teams",
+                            "¿Qué ventana de Teams? Elige la de la reunión.",
+                            ops,
+                            "Agregar",
+                        );
+                        self.pendientes.push(Pendiente::ElegirTeams(l, rx));
+                    }
+                    Ok(_) => self.avisar(
+                        "No encontré Microsoft Teams abierto: entra a la reunión y vuelve a tocar «Invitado de Teams»",
+                    ),
+                    Err(e) => self.error_captura(&e),
+                }
+                None
+            }
+            Pendiente::ElegirTeams(l, rx) => {
+                let r = recibir!(rx, Pendiente::ElegirTeams(l, rx));
+                if let Some(i) = r {
+                    let v = l[i].clone();
+                    self.agregar_ventana_teams(&v, cx);
+                }
+                None
+            }
             Pendiente::ElegirPantalla(l, rx) => {
                 let r = recibir!(rx, Pendiente::ElegirPantalla(l, rx));
                 if let Some(i) = r {
@@ -575,6 +645,13 @@ impl Estudio {
                 let r = recibir!(rx, Pendiente::Texto(id, rx));
                 if let Some(v) = r {
                     self.aplicar_texto(id, &v, cx);
+                }
+                None
+            }
+            Pendiente::Grafico(g, id, rx) => {
+                let r = recibir!(rx, Pendiente::Grafico(g, id, rx));
+                if let Some(v) = r {
+                    self.aplicar_grafico(g, id, &v, cx);
                 }
                 None
             }
@@ -707,6 +784,35 @@ impl Estudio {
         );
     }
 
+    fn agregar_ventana_teams(&mut self, v: &InfoVentana, cx: &mut Context<Self>) {
+        self.agregar_capa(
+            "Invitado de Teams".into(),
+            Fuente::Ventana {
+                window_id: v.id,
+                nombre: if v.titulo.is_empty() {
+                    v.app.clone()
+                } else {
+                    v.titulo.clone()
+                },
+            },
+            Rect {
+                x: 0.5,
+                y: 0.1,
+                w: 0.46,
+                h: 0.6,
+            },
+            Rect {
+                x: 0.0,
+                y: 0.5,
+                w: 1.0,
+                h: 0.5,
+            },
+            v.ancho as f32 / v.alto.max(1) as f32,
+            cx,
+        );
+        self.avisar("Invitado de Teams agregado. Usa Filtros → Recortar para dejar solo su video; su voz entra con el audio del sistema");
+    }
+
     /// Menú «+» de fuentes.
     /// Agrega una fuente del tipo elegido (0 pantalla, 1 ventana, 2 cámara, 3 imagen, 4 texto).
     pub fn agregar_tipo(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -719,6 +825,10 @@ impl Estudio {
             5 => self.pedir_navegador(None),
             6 => self.pedir_presentacion(cx),
             7 => self.pedir_chat(),
+            8 => self.pedir_grafico(Grafico::Zocalo, None),
+            9 => self.pedir_grafico(Grafico::Cintillo, None),
+            10 => self.pedir_grafico(Grafico::Temporizador, None),
+            11 => self.pedir_teams(),
             _ => {}
         }
     }
@@ -1171,6 +1281,268 @@ impl Estudio {
             });
         })
         .detach();
+    }
+
+    /// Diálogo para crear (`id` = None) o editar un zócalo, cintillo o temporizador.
+    pub fn pedir_grafico(&mut self, g: Grafico, id: Option<u64>) {
+        let fuente = id
+            .and_then(|i| self.proyecto.escena().capas.iter().find(|c| c.id == i))
+            .map(|c| c.fuente.clone());
+        let hex = |c: u32| format!("#{c:06X}");
+        let colores = COLORES_GRAFICOS
+            .iter()
+            .map(|(n, c)| format!("{n} {}", hex(*c)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let editar = id.is_some();
+        let (titulo, info, campos) = match g {
+            Grafico::Zocalo => {
+                let (n, c, col) = match fuente {
+                    Some(Fuente::Zocalo {
+                        nombre,
+                        cargo,
+                        color,
+                    }) => (nombre, cargo, color),
+                    _ => ("Nombre Apellido".into(), "Cargo o partido".into(), 0xC8102E),
+                };
+                (
+                    "Zócalo (nombre y cargo)",
+                    format!(
+                        "La franja con el nombre del invitado o del candidato. Colores: {colores}."
+                    ),
+                    vec![
+                        Campo::texto("Nombre", &n, "María López"),
+                        Campo::texto("Cargo o descripción", &c, "Senadora · Partido X"),
+                        Campo::texto("Color (#RRGGBB)", &hex(col), "#C8102E"),
+                    ],
+                )
+            }
+            Grafico::Cintillo => {
+                let (t, x, col, v) = match fuente {
+                    Some(Fuente::Cintillo {
+                        titulo,
+                        texto,
+                        color,
+                        velocidad,
+                    }) => (titulo, texto, color, velocidad),
+                    _ => (
+                        "Última hora".into(),
+                        "Escribe aquí tus titulares | Sepáralos con una barra vertical".into(),
+                        0xC8102E,
+                        120,
+                    ),
+                };
+                (
+                    "Cintillo de noticias",
+                    format!("Los titulares pasan de derecha a izquierda en la parte de abajo. Separa cada titular con |. Colores: {colores}."),
+                    vec![
+                        Campo::texto("Etiqueta", &t, "Última hora"),
+                        Campo::texto("Titulares (separados por |)", &x, "Titular 1 | Titular 2"),
+                        Campo::texto("Color (#RRGGBB)", &hex(col), "#C8102E"),
+                        Campo::texto("Velocidad (40 lenta · 120 normal · 250 rápida)", &v.to_string(), "120"),
+                    ],
+                )
+            }
+            Grafico::Temporizador => {
+                let (e, s, col) = match fuente {
+                    Some(Fuente::Temporizador {
+                        etiqueta,
+                        segundos,
+                        color,
+                        ..
+                    }) => (etiqueta, segundos, color),
+                    _ => ("Candidato A".into(), 120, 0x0A3D91),
+                };
+                (
+                    "Temporizador de debate",
+                    format!("Cuenta regresiva para cada intervención. Se pone amarilla en los últimos 10 segundos y roja al pasarse. Agrega uno por candidato. Colores: {colores}."),
+                    vec![
+                        Campo::texto("Etiqueta (vacía = solo el tiempo)", &e, "Candidato A"),
+                        Campo::texto("Tiempo (minutos o m:ss)", &format!("{}:{:02}", s / 60, s % 60), "2:00"),
+                        Campo::texto("Color (#RRGGBB)", &hex(col), "#0A3D91"),
+                    ],
+                )
+            }
+        };
+        let rx = dialogos::pedir(
+            titulo,
+            &info,
+            campos,
+            if editar { "Guardar" } else { "Agregar" },
+        );
+        self.pendientes.push(Pendiente::Grafico(g, id, rx));
+    }
+
+    fn aplicar_grafico(
+        &mut self,
+        g: Grafico,
+        id: Option<u64>,
+        v: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let color = |i: usize, defecto: u32| parse_color(&v[i]).map(|c| c >> 8).unwrap_or(defecto);
+        let (nombre, fuente, h, vert) = match g {
+            Grafico::Zocalo => (
+                format!("Zócalo: {}", resumen(&v[0])),
+                Fuente::Zocalo {
+                    nombre: v[0].trim().to_string(),
+                    cargo: v[1].trim().to_string(),
+                    color: color(2, 0xC8102E),
+                },
+                Rect {
+                    x: 0.04,
+                    y: 0.74,
+                    w: 0.42,
+                    h: 0.13,
+                },
+                Rect {
+                    x: 0.04,
+                    y: 0.62,
+                    w: 0.8,
+                    h: 0.08,
+                },
+            ),
+            Grafico::Cintillo => (
+                format!("Cintillo: {}", resumen(&v[0])),
+                Fuente::Cintillo {
+                    titulo: v[0].trim().to_string(),
+                    texto: v[1].trim().to_string(),
+                    color: color(2, 0xC8102E),
+                    velocidad: v[3].trim().parse::<u32>().unwrap_or(120).clamp(20, 600),
+                },
+                Rect {
+                    x: 0.0,
+                    y: 0.925,
+                    w: 1.0,
+                    h: 0.0375 * 2.0,
+                },
+                Rect {
+                    x: 0.0,
+                    y: 0.94,
+                    w: 1.0,
+                    h: 0.04,
+                },
+            ),
+            Grafico::Temporizador => {
+                let segundos = leer_tiempo(&v[1]).unwrap_or(120).clamp(1, 99 * 60);
+                // Al editar se conserva el id (y su estado).
+                let id_reloj = id
+                    .and_then(|i| self.proyecto.escena().capas.iter().find(|c| c.id == i))
+                    .and_then(|c| match &c.fuente {
+                        Fuente::Temporizador { id, .. } => Some(*id),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_nanos() as u64)
+                            .unwrap_or(1)
+                    });
+                let etiqueta = v[0].trim().to_string();
+                (
+                    if etiqueta.is_empty() {
+                        "Temporizador".to_string()
+                    } else {
+                        format!("Temporizador: {}", resumen(&etiqueta))
+                    },
+                    Fuente::Temporizador {
+                        id: id_reloj,
+                        etiqueta,
+                        segundos,
+                        color: color(2, 0x0A3D91),
+                    },
+                    Rect {
+                        x: 0.70,
+                        y: 0.04,
+                        w: 0.26,
+                        h: 0.09,
+                    },
+                    Rect {
+                        x: 0.25,
+                        y: 0.04,
+                        w: 0.5,
+                        h: 0.05,
+                    },
+                )
+            }
+        };
+        match id {
+            Some(i) => {
+                if let Some(c) = self.proyecto.capa_mut(i) {
+                    c.fuente = fuente;
+                    c.nombre = nombre;
+                }
+                self.cambio(cx);
+            }
+            None => self.agregar_capa(nombre, fuente, h, vert, 4.0, cx),
+        }
+    }
+
+    /// Temporizadores de la escena: (id de capa, id del reloj, segundos, etiqueta, corriendo, ms restantes).
+    pub fn temporizadores(&self) -> Vec<(u64, u64, u32, String, bool, i64)> {
+        let Some(m) = &self.motor else {
+            return vec![];
+        };
+        self.proyecto
+            .escena()
+            .capas
+            .iter()
+            .filter_map(|c| match &c.fuente {
+                Fuente::Temporizador {
+                    id,
+                    etiqueta,
+                    segundos,
+                    ..
+                } => {
+                    let (ms, corre) = m.estado_temporizador(*id, *segundos);
+                    Some((c.id, *id, *segundos, etiqueta.clone(), corre, ms))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn controlar_temporizador(
+        &mut self,
+        id: u64,
+        segundos: u32,
+        a: AccionReloj,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(m) = &self.motor {
+            m.temporizador(id, segundos, a);
+        }
+        self.refrescar(cx);
+    }
+
+    /// ⌘T: inicia o pausa el temporizador elegido (o el primero de la escena).
+    pub fn alternar_temporizador(&mut self, cx: &mut Context<Self>) {
+        let ts = self.temporizadores();
+        let t = ts
+            .iter()
+            .find(|t| Some(t.0) == self.seleccion)
+            .or(ts.first())
+            .map(|t| (t.1, t.2));
+        match t {
+            Some((id, s)) => self.controlar_temporizador(id, s, AccionReloj::Alternar, cx),
+            None => {
+                self.avisar("No hay temporizadores en esta escena: agrégalo con + → Temporizador");
+                self.refrescar(cx);
+            }
+        }
+    }
+
+    /// Invitado de una reunión de Microsoft Teams: captura la ventana de la reunión.
+    pub fn pedir_teams(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(pantalla::listar_ventanas().map(|l| {
+                l.into_iter()
+                    .filter(|v| v.app.to_lowercase().contains("teams"))
+                    .collect::<Vec<_>>()
+            }));
+        });
+        self.pendientes.push(Pendiente::ListaTeams(rx));
     }
 
     pub fn pedir_chat(&mut self) {
@@ -2207,5 +2579,21 @@ fn convertir_a_pdf(entrada: &std::path::Path) -> Result<std::path::PathBuf, Stri
     } else {
         log::warn!("Conversión a PDF: {}", errores.join(" | "));
         Err("No se pudo convertir. Exporta la presentación como PDF y agrégala de nuevo".into())
+    }
+}
+
+/// "2", "2:30" o "90s" → segundos.
+fn leer_tiempo(s: &str) -> Option<u32> {
+    let s = s.trim().to_lowercase();
+    if let Some(x) = s.strip_suffix('s') {
+        return x.trim().parse().ok();
+    }
+    match s.split_once(':') {
+        Some((m, x)) => Some(m.trim().parse::<u32>().ok()? * 60 + x.trim().parse::<u32>().ok()?),
+        None => s
+            .replace(',', ".")
+            .parse::<f32>()
+            .ok()
+            .map(|m| (m * 60.0).round() as u32),
     }
 }

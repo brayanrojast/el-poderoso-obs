@@ -24,6 +24,13 @@ actions!(
         Marcador,
         Estadisticas,
         PaginaSiguiente,
+        AgregarPresentacion,
+        AgregarChat,
+        AgregarZocalo,
+        AgregarCintillo,
+        AgregarTemporizador,
+        AgregarTeams,
+        AlternarTemporizador,
         PaginaAnterior,
         LienzoVertical,
         CambiarTema,
@@ -92,6 +99,13 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
     en_estudio!(Rehacer, |e, cx| e.rehacer(cx));
     en_estudio!(YaVuelvo, |e, cx| e.alternar_pausa(cx));
     en_estudio!(Marcador, |e, cx| e.marcador(cx));
+    en_estudio!(AgregarPresentacion, |e, cx| e.agregar_tipo(6, cx));
+    en_estudio!(AgregarChat, |e, cx| e.agregar_tipo(7, cx));
+    en_estudio!(AgregarZocalo, |e, cx| e.agregar_tipo(8, cx));
+    en_estudio!(AgregarCintillo, |e, cx| e.agregar_tipo(9, cx));
+    en_estudio!(AgregarTemporizador, |e, cx| e.agregar_tipo(10, cx));
+    en_estudio!(AgregarTeams, |e, cx| e.agregar_tipo(11, cx));
+    en_estudio!(AlternarTemporizador, |e, cx| e.alternar_temporizador(cx));
     en_estudio!(PaginaSiguiente, |e, cx| e.pagina(1, cx));
     en_estudio!(PaginaAnterior, |e, cx| e.pagina(-1, cx));
     en_estudio!(Estadisticas, |e, cx| e
@@ -121,6 +135,8 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
         KeyBinding::new("cmd-shift-r", Grabar, None),
         KeyBinding::new("cmd-,", Ajustes, None),
         KeyBinding::new("cmd-z", Deshacer, None),
+        KeyBinding::new("cmd-t", AlternarTemporizador, None),
+        KeyBinding::new("cmd-shift-p", AgregarPresentacion, None),
         // Presentaciones: flechas y los controles de diapositivas (envían Re Pág / Av Pág).
         KeyBinding::new("right", PaginaSiguiente, None),
         KeyBinding::new("left", PaginaAnterior, None),
@@ -186,6 +202,23 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
             ],
         },
         Menu {
+            name: "Agregar".into(),
+            items: vec![
+                MenuItem::action(
+                    "Presentación (PDF, PowerPoint, Keynote)…",
+                    AgregarPresentacion,
+                ),
+                MenuItem::action("Chat de YouTube o Twitch…", AgregarChat),
+                MenuItem::action("Invitado de Microsoft Teams…", AgregarTeams),
+                MenuItem::separator(),
+                MenuItem::action("Zócalo (nombre y cargo)…", AgregarZocalo),
+                MenuItem::action("Cintillo de noticias…", AgregarCintillo),
+                MenuItem::action("Temporizador de debate…", AgregarTemporizador),
+                MenuItem::separator(),
+                MenuItem::action("Otra fuente…", AgregarFuente),
+            ],
+        },
+        Menu {
             name: "Transmisión".into(),
             items: vec![
                 MenuItem::action("Transmitir / Detener", Transmitir),
@@ -194,6 +227,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
                 MenuItem::separator(),
                 MenuItem::action("Página siguiente", PaginaSiguiente),
                 MenuItem::action("Página anterior", PaginaAnterior),
+                MenuItem::action("Iniciar / pausar temporizador", AlternarTemporizador),
                 MenuItem::separator(),
                 MenuItem::action("Abrir carpeta de grabaciones", AbrirGrabaciones),
             ],

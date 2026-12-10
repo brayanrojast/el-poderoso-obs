@@ -1,0 +1,267 @@
+//! Gráficos de noticiero: zócalo (nombre y cargo), cintillo que se desplaza y temporizador.
+//! Todo se dibuja en CPU una vez (o una vez por segundo, el temporizador) y se sube a la GPU.
+
+use super::texturas::{color, contexto_bgra, ImagenCpu};
+use objc2_core_foundation::{
+    CFAttributedString, CFDictionary, CFRetained, CFString, CFType, CGFloat, CGPoint, CGRect,
+    CGSize,
+};
+use objc2_core_graphics::CGContext;
+use objc2_core_text::{kCTFontAttributeName, kCTForegroundColorAttributeName, CTFont, CTLine};
+
+/// Alto del cintillo en píxeles (referencia 1080p) y su ancho visible.
+pub const ALTO_CINTILLO: f32 = 72.0;
+pub const ANCHO_CINTILLO: f32 = 1920.0;
+/// Textura más ancha que acepta Metal en esta Mac.
+const MAX_TEXTURA: usize = 16000;
+
+pub const BLANCO: u32 = 0xFFFFFFFF;
+const OSCURO: u32 = 0x111418F0;
+const TINTA: u32 = 0x111418FF;
+
+/// Fuente condensada y gruesa, de noticiero (con respaldo a la del sistema).
+fn fuente(gruesa: bool, tamano: f32) -> CFRetained<CTFont> {
+    let nombre = if gruesa {
+        "AvenirNextCondensed-Bold"
+    } else {
+        "AvenirNextCondensed-DemiBold"
+    };
+    unsafe {
+        CTFont::with_name(
+            &CFString::from_str(nombre),
+            tamano as CGFloat,
+            std::ptr::null(),
+        )
+    }
+}
+
+struct Linea {
+    linea: CFRetained<CTLine>,
+    ancho: f64,
+    asc: f64,
+    desc: f64,
+}
+
+fn linea(texto: &str, gruesa: bool, tamano: f32, col: u32) -> Option<Linea> {
+    let f = fuente(gruesa, tamano);
+    let c = color(col);
+    let claves: [&CFString; 2] = unsafe { [kCTFontAttributeName, kCTForegroundColorAttributeName] };
+    let valores: [&CFType; 2] = [f.as_ref(), c.as_ref()];
+    let at = CFDictionary::<CFString, CFType>::from_slices(&claves, &valores);
+    let s = CFString::from_str(if texto.is_empty() { " " } else { texto });
+    let a = unsafe { CFAttributedString::new(None, Some(&s), Some(at.as_opaque())) }?;
+    let linea = unsafe { CTLine::with_attributed_string(&a) };
+    let (mut asc, mut desc, mut lead) = (0.0, 0.0, 0.0);
+    let ancho = unsafe { linea.typographic_bounds(&mut asc, &mut desc, &mut lead) };
+    Some(Linea {
+        linea,
+        ancho,
+        asc,
+        desc,
+    })
+}
+
+/// Lienzo de dibujo; `y` crece hacia arriba (CoreGraphics).
+struct Hoja {
+    w: usize,
+    h: usize,
+    datos: Vec<u8>,
+}
+
+impl Hoja {
+    fn nueva(w: usize, h: usize) -> Hoja {
+        let (w, h) = (w.clamp(2, MAX_TEXTURA), h.clamp(2, 4096));
+        Hoja {
+            w,
+            h,
+            datos: vec![0u8; w * h * 4],
+        }
+    }
+
+    fn con<F: FnOnce(&CGContext, f64)>(&mut self, f: F) {
+        let h = self.h as f64;
+        if let Some(ctx) = contexto_bgra(self.w, self.h, &mut self.datos) {
+            f(&ctx, h);
+        }
+    }
+
+    fn fin(self) -> ImagenCpu {
+        ImagenCpu {
+            ancho: self.w,
+            alto: self.h,
+            bgra: self.datos,
+        }
+    }
+}
+
+/// Rectángulo con `y` medida desde arriba.
+fn caja(ctx: &CGContext, alto: f64, x: f64, y: f64, w: f64, h: f64, col: u32) {
+    CGContext::set_fill_color_with_color(Some(ctx), Some(&color(col)));
+    CGContext::fill_rect(
+        Some(ctx),
+        CGRect {
+            origin: CGPoint { x, y: alto - y - h },
+            size: CGSize {
+                width: w,
+                height: h,
+            },
+        },
+    );
+}
+
+/// Texto centrado verticalmente en la franja [y, y+h] (medida desde arriba).
+fn escribir(ctx: &CGContext, alto: f64, l: &Linea, x: f64, y: f64, h: f64) {
+    let base = alto - y - h + (h - (l.asc + l.desc)) / 2.0 + l.desc;
+    CGContext::set_text_position(Some(ctx), x, base);
+    unsafe { l.linea.draw(ctx) };
+}
+
+/// Color RGB (0xRRGGBB) a RGBA opaco.
+pub fn opaco(rgb: u32) -> u32 {
+    (rgb << 8) | 0xFF
+}
+
+/// Zócalo: nombre grande sobre una franja de color y el cargo debajo en blanco.
+pub fn zocalo(nombre: &str, cargo: &str, rgb: u32) -> Result<ImagenCpu, String> {
+    let n = linea(&nombre.to_uppercase(), true, 58.0, BLANCO).ok_or("texto inválido")?;
+    let c = if cargo.trim().is_empty() {
+        None
+    } else {
+        Some(linea(cargo, false, 34.0, TINTA).ok_or("texto inválido")?)
+    };
+    let pad = 28.0;
+    let acento = 12.0;
+    let (h1, h2) = (84.0, if c.is_some() { 52.0 } else { 0.0 });
+    let ancho = n.ancho.max(c.as_ref().map(|c| c.ancho).unwrap_or(0.0)) + 2.0 * pad + acento;
+    let ancho = ancho.max(420.0);
+    let mut hoja = Hoja::nueva(ancho.ceil() as usize, (h1 + h2) as usize);
+    hoja.con(|ctx, alto| {
+        caja(ctx, alto, 0.0, 0.0, ancho, h1, opaco(rgb));
+        caja(ctx, alto, 0.0, 0.0, acento, h1 + h2, 0xFFFFFFFF);
+        caja(ctx, alto, acento, 0.0, 4.0, h1 + h2, 0x00000040);
+        escribir(ctx, alto, &n, acento + pad, 0.0, h1);
+        if let Some(c) = &c {
+            caja(ctx, alto, acento, h1, ancho - acento, h2, 0xF4F5F7FF);
+            escribir(ctx, alto, c, acento + pad, h1, h2);
+        }
+    });
+    Ok(hoja.fin())
+}
+
+/// Insignia del cintillo ("ÚLTIMA HORA") a la izquierda.
+pub fn insignia(titulo: &str, rgb: u32) -> Result<ImagenCpu, String> {
+    let t = linea(&titulo.to_uppercase(), true, 36.0, BLANCO).ok_or("texto inválido")?;
+    let h = ALTO_CINTILLO as f64;
+    let w = (t.ancho + 56.0).ceil();
+    let mut hoja = Hoja::nueva(w as usize, h as usize);
+    hoja.con(|ctx, alto| {
+        caja(ctx, alto, 0.0, 0.0, w, h, opaco(rgb));
+        caja(ctx, alto, w - 6.0, 0.0, 6.0, h, 0xFFFFFF55);
+        escribir(ctx, alto, &t, 25.0, 0.0, h);
+    });
+    Ok(hoja.fin())
+}
+
+/// Un píxel de color (fondo del cintillo).
+pub fn liso(rgba: u32) -> ImagenCpu {
+    let a = (rgba & 0xFF) as f32 / 255.0;
+    let p = |s: u32| ((((rgba >> s) & 0xFF) as f32) * a).round() as u8;
+    ImagenCpu {
+        ancho: 1,
+        alto: 1,
+        bgra: vec![p(8), p(16), p(24), (rgba & 0xFF) as u8],
+    }
+}
+
+pub fn fondo_cintillo() -> ImagenCpu {
+    liso(OSCURO)
+}
+
+/// Tira de texto del cintillo, repetida para que se pueda desplazar sin cortes.
+/// Devuelve la imagen y el periodo (ancho de una vuelta) en píxeles.
+pub fn tira(texto: &str, visible: f32) -> Result<(ImagenCpu, f32), String> {
+    let titulares: Vec<&str> = texto
+        .split(['\n', '|'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let mut unido = if titulares.is_empty() {
+        " ".to_string()
+    } else {
+        titulares.join("   ●   ")
+    };
+    unido.push_str("   ●   ");
+    let mut l = linea(&unido, false, 36.0, BLANCO).ok_or("texto inválido")?;
+    // Recortar si no cabe en una textura.
+    while l.ancho + visible as f64 > MAX_TEXTURA as f64 && unido.chars().count() > 20 {
+        let n = unido.chars().count() * 3 / 4;
+        unido = unido.chars().take(n).collect::<String>() + "…   ●   ";
+        l = linea(&unido, false, 36.0, BLANCO).ok_or("texto inválido")?;
+    }
+    let periodo = l.ancho.ceil().max(1.0);
+    let copias = ((periodo + visible as f64) / periodo).ceil() as usize + 1;
+    let w = (periodo * copias as f64).min(MAX_TEXTURA as f64);
+    let h = ALTO_CINTILLO as f64;
+    let mut hoja = Hoja::nueva(w as usize, h as usize);
+    hoja.con(|ctx, alto| {
+        for i in 0..copias {
+            escribir(ctx, alto, &l, i as f64 * periodo, 0.0, h);
+        }
+    });
+    Ok((hoja.fin(), periodo as f32))
+}
+
+/// "m:ss" (o "-m:ss" pasado el tiempo).
+pub fn formato_tiempo(ms: i64) -> String {
+    let neg = ms < 0;
+    // Redondear hacia arriba: se ve 0:01 hasta que de verdad llega a cero.
+    let s = if neg { (-ms) / 1000 } else { (ms + 999) / 1000 };
+    format!("{}{}:{:02}", if neg { "-" } else { "" }, s / 60, s % 60)
+}
+
+/// Temporizador: etiqueta en color y el tiempo en grande. Amarillo en los últimos 10 s, rojo al pasarse.
+pub fn temporizador(etiqueta: &str, ms: i64, rgb: u32) -> Result<ImagenCpu, String> {
+    let h = 96.0;
+    let col_tiempo = if ms <= 0 {
+        0xFF4D4DFF
+    } else if ms <= 10_000 {
+        0xFFD23FFF
+    } else {
+        BLANCO
+    };
+    let tiempo = linea(&formato_tiempo(ms), true, 72.0, col_tiempo).ok_or("texto inválido")?;
+    // Ancho fijo para que la capa no cambie de tamaño con cada segundo.
+    let molde = linea("-88:88", true, 72.0, BLANCO).ok_or("texto inválido")?;
+    let caja_t = molde.ancho.ceil() + 48.0;
+    let et = if etiqueta.trim().is_empty() {
+        None
+    } else {
+        Some(linea(&etiqueta.to_uppercase(), true, 38.0, BLANCO).ok_or("texto inválido")?)
+    };
+    let caja_e = et.as_ref().map(|e| e.ancho.ceil() + 48.0).unwrap_or(0.0);
+    let w = caja_e + caja_t;
+    let mut hoja = Hoja::nueva(w as usize, h as usize);
+    hoja.con(|ctx, alto| {
+        if let Some(e) = &et {
+            caja(ctx, alto, 0.0, 0.0, caja_e, h, opaco(rgb));
+            escribir(ctx, alto, e, 24.0, 0.0, h);
+        }
+        caja(ctx, alto, caja_e, 0.0, caja_t, h, OSCURO);
+        let x = caja_e + (caja_t - tiempo.ancho) / 2.0;
+        escribir(ctx, alto, &tiempo, x, 0.0, h);
+    });
+    Ok(hoja.fin())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::formato_tiempo;
+
+    #[test]
+    fn formato() {
+        assert_eq!(formato_tiempo(90_000), "1:30");
+        assert_eq!(formato_tiempo(500), "0:01");
+        assert_eq!(formato_tiempo(0), "0:00");
+        assert_eq!(formato_tiempo(-5_400), "-0:05");
+    }
+}

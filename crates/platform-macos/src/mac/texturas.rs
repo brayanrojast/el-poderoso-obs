@@ -45,7 +45,7 @@ fn contexto(ancho: usize, alto: usize, datos: &mut [u8]) -> Option<CFRetained<CG
     }
 }
 
-fn color(rgba: u32) -> CFRetained<CGColor> {
+pub fn color(rgba: u32) -> CFRetained<CGColor> {
     let r = ((rgba >> 24) & 0xFF) as CGFloat / 255.0;
     let g = ((rgba >> 16) & 0xFF) as CGFloat / 255.0;
     let b = ((rgba >> 8) & 0xFF) as CGFloat / 255.0;

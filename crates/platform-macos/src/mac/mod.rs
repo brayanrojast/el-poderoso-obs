@@ -6,6 +6,7 @@ pub mod dialogos;
 pub mod encoder_video;
 pub mod entrada_audio;
 pub mod gpu;
+pub mod graficos;
 pub mod llavero;
 pub mod motor;
 pub mod navegador;
@@ -16,5 +17,5 @@ pub mod ranura;
 pub mod texturas;
 
 pub use gpu::Gpu;
-pub use motor::Motor;
+pub use motor::{AccionReloj, Motor};
 pub use ranura::{PixelBuffer, Ranura};

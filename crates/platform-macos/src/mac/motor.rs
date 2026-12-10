@@ -6,6 +6,7 @@ use super::compositor::{CapaDibujo, Compositor, Lienzo as LienzoGpu, OrigenCapa,
 use super::encoder_video::EncoderVideo;
 use super::entrada_audio::EntradaAudio;
 use super::gpu::Gpu;
+use super::graficos;
 use super::navegador::{self, Navegador};
 use super::pantalla::Captura;
 use super::presentacion::Presentacion;
@@ -39,6 +40,9 @@ pub enum ClaveFuente {
     },
     Navegador(UrlPrivada, u32, u32, String),
     Presentacion(String),
+    Zocalo(String, String, u32),
+    Cintillo(String, String, u32, u32),
+    Temporizador(u64, String, u32, u32),
 }
 
 /// URL que no se muestra completa en los logs (lleva tokens de alertas o chat).
@@ -76,6 +80,23 @@ impl ClaveFuente {
                 css,
             } => ClaveFuente::Navegador(UrlPrivada(url.clone()), *ancho, *alto, css.clone()),
             Fuente::Presentacion { ruta, .. } => ClaveFuente::Presentacion(ruta.clone()),
+            Fuente::Zocalo {
+                nombre,
+                cargo,
+                color,
+            } => ClaveFuente::Zocalo(nombre.clone(), cargo.clone(), *color),
+            Fuente::Cintillo {
+                titulo,
+                texto,
+                color,
+                velocidad,
+            } => ClaveFuente::Cintillo(titulo.clone(), texto.clone(), *color, *velocidad),
+            Fuente::Temporizador {
+                id,
+                etiqueta,
+                segundos,
+                color,
+            } => ClaveFuente::Temporizador(*id, etiqueta.clone(), *segundos, *color),
         }
     }
 }
@@ -86,8 +107,104 @@ enum Viva {
     Imagen(Arc<ImagenCpu>),
     Navegador(Navegador),
     Presentacion(Presentacion),
+    Cintillo(Cintillo),
+    /// Temporizador: id, etiqueta, segundos, color y la última imagen dibujada.
+    Temporizador(
+        u64,
+        String,
+        u32,
+        u32,
+        Mutex<Option<(String, Arc<ImagenCpu>)>>,
+    ),
     /// GIF animado: cuadros con su duración, y cuándo empezó.
     Animada(Vec<(Arc<ImagenCpu>, f32)>, f32, std::time::Instant),
+}
+
+struct Cintillo {
+    fondo: Arc<ImagenCpu>,
+    insignia: Arc<ImagenCpu>,
+    tira: Arc<ImagenCpu>,
+    periodo: f32,
+    velocidad: f32,
+    inicio: std::time::Instant,
+}
+
+impl Cintillo {
+    fn nuevo(titulo: &str, texto: &str, color: u32, velocidad: u32) -> Result<Cintillo, String> {
+        let insignia = graficos::insignia(titulo, color)?;
+        let visible = graficos::ANCHO_CINTILLO - insignia.ancho as f32;
+        let (tira, periodo) = graficos::tira(texto, visible)?;
+        Ok(Cintillo {
+            fondo: Arc::new(graficos::fondo_cintillo()),
+            insignia: Arc::new(insignia),
+            tira: Arc::new(tira),
+            periodo,
+            velocidad: velocidad.clamp(20, 600) as f32,
+            inicio: std::time::Instant::now(),
+        })
+    }
+
+    /// Fondo, insignia a la izquierda y el texto que se desplaza, dentro de `r` (x, y, w, h).
+    fn partes(&self, r: [f32; 4], opacidad: f32) -> Vec<CapaDibujo> {
+        let fi = self.insignia.ancho as f32 / graficos::ANCHO_CINTILLO;
+        let visible = graficos::ANCHO_CINTILLO - self.insignia.ancho as f32;
+        let desplazado = (self.inicio.elapsed().as_secs_f32() * self.velocidad) % self.periodo;
+        let ancho_tira = self.tira.ancho.max(1) as f32;
+        let parte = |img: &Arc<ImagenCpu>, rect: [f32; 4], uv: [f32; 4]| CapaDibujo {
+            origen: OrigenCapa::Imagen(img.clone()),
+            rect,
+            uv,
+            opacidad,
+            croma: ParamCroma::default(),
+        };
+        let completo = [0.0, 0.0, 1.0, 1.0];
+        vec![
+            parte(&self.fondo, r, completo),
+            parte(
+                &self.tira,
+                [r[0] + r[2] * fi, r[1], r[2] * (1.0 - fi), r[3]],
+                [desplazado / ancho_tira, 0.0, visible / ancho_tira, 1.0],
+            ),
+            parte(&self.insignia, [r[0], r[1], r[2] * fi, r[3]], completo),
+        ]
+    }
+}
+
+/// Estado de un temporizador de debate.
+#[derive(Clone, Copy)]
+struct EstadoReloj {
+    duracion_ms: i64,
+    /// Tiempo restante al pausar (o al iniciar el tramo en curso).
+    restante_ms: i64,
+    desde: Option<std::time::Instant>,
+}
+
+impl EstadoReloj {
+    fn nuevo(segundos: u32) -> EstadoReloj {
+        let ms = segundos as i64 * 1000;
+        EstadoReloj {
+            duracion_ms: ms,
+            restante_ms: ms,
+            desde: None,
+        }
+    }
+
+    fn restante(&self) -> i64 {
+        self.restante_ms
+            - self
+                .desde
+                .map(|d| d.elapsed().as_millis() as i64)
+                .unwrap_or(0)
+    }
+}
+
+/// Qué hacer con un temporizador.
+pub enum AccionReloj {
+    /// Iniciar o pausar.
+    Alternar,
+    Reiniciar,
+    /// Sumar (o restar) segundos.
+    Sumar(i64),
 }
 
 /// Cuadro de una animación según el tiempo (en bucle).
@@ -120,6 +237,8 @@ struct Fuentes {
     vivas: HashMap<ClaveFuente, Viva>,
     /// Último error de cada fuente y cuándo pasó (para no reintentar sin pausa).
     errores: HashMap<ClaveFuente, (String, std::time::Instant)>,
+    /// Temporizadores por id (sobreviven aunque la capa se recree).
+    relojes: HashMap<u64, EstadoReloj>,
 }
 
 impl Fuentes {
@@ -131,6 +250,22 @@ impl Fuentes {
             Viva::Av(x) => x.ranura.tomar().map(OrigenCapa::Pixel),
             Viva::Imagen(i) => Some(OrigenCapa::Imagen(i.clone())),
             Viva::Navegador(n) => n.imagen().map(OrigenCapa::Imagen),
+            Viva::Cintillo(c) => Some(OrigenCapa::Imagen(c.tira.clone())),
+            Viva::Temporizador(id, etiqueta, segundos, color, cache) => {
+                let ms = self
+                    .relojes
+                    .get(id)
+                    .filter(|r| r.duracion_ms == *segundos as i64 * 1000)
+                    .map(|r| r.restante())
+                    .unwrap_or(*segundos as i64 * 1000);
+                let clave = format!("{}{}", graficos::formato_tiempo(ms), ms <= 10_000);
+                let mut g = cache.lock().ok()?;
+                if g.as_ref().map(|c| c.0 != clave).unwrap_or(true) {
+                    let img = graficos::temporizador(etiqueta, ms, *color).ok()?;
+                    *g = Some((clave, Arc::new(img)));
+                }
+                g.as_ref().map(|c| OrigenCapa::Imagen(c.1.clone()))
+            }
         }
     }
 
@@ -144,6 +279,12 @@ impl Fuentes {
             Viva::Animada(cs, _, _) => cs
                 .first()
                 .map(|(i, _)| i.ancho as f32 / i.alto.max(1) as f32),
+            Viva::Cintillo(_) => Some(graficos::ANCHO_CINTILLO / graficos::ALTO_CINTILLO),
+            Viva::Temporizador(_, _, _, _, cache) => cache
+                .lock()
+                .ok()?
+                .as_ref()
+                .map(|(_, i)| i.ancho as f32 / i.alto.max(1) as f32),
         }
     }
 }
@@ -357,6 +498,42 @@ impl Motor {
 
     pub fn reloj(&self) -> Reloj {
         self.reloj
+    }
+
+    /// Inicia, pausa, reinicia o ajusta un temporizador de debate.
+    pub fn temporizador(&self, id: u64, segundos: u32, accion: AccionReloj) {
+        let Ok(mut g) = self.fuentes.lock() else {
+            return;
+        };
+        let r = g
+            .relojes
+            .entry(id)
+            .or_insert_with(|| EstadoReloj::nuevo(segundos));
+        if r.duracion_ms != segundos as i64 * 1000 {
+            *r = EstadoReloj::nuevo(segundos);
+        }
+        match accion {
+            AccionReloj::Alternar => match r.desde.take() {
+                Some(d) => r.restante_ms -= d.elapsed().as_millis() as i64,
+                None => r.desde = Some(std::time::Instant::now()),
+            },
+            AccionReloj::Reiniciar => *r = EstadoReloj::nuevo(segundos),
+            AccionReloj::Sumar(s) => r.restante_ms += s * 1000,
+        }
+    }
+
+    /// (milisegundos restantes, corriendo) de un temporizador.
+    pub fn estado_temporizador(&self, id: u64, segundos: u32) -> (i64, bool) {
+        self.fuentes
+            .lock()
+            .ok()
+            .and_then(|g| {
+                g.relojes
+                    .get(&id)
+                    .filter(|r| r.duracion_ms == segundos as i64 * 1000)
+                    .map(|r| (r.restante(), r.desde.is_some()))
+            })
+            .unwrap_or((segundos as i64 * 1000, false))
     }
 
     /// Sincroniza el motor con el proyecto (llamar tras cada cambio). No bloquea.
@@ -711,6 +888,23 @@ fn hilo_fuentes(
                 ClaveFuente::Presentacion(ruta) => {
                     Presentacion::abrir(ruta).map(Viva::Presentacion)
                 }
+                ClaveFuente::Zocalo(nombre, cargo, color) => {
+                    graficos::zocalo(nombre, cargo, *color).map(|i| Viva::Imagen(Arc::new(i)))
+                }
+                ClaveFuente::Cintillo(titulo, texto, color, velocidad) => {
+                    Cintillo::nuevo(titulo, texto, *color, *velocidad).map(Viva::Cintillo)
+                }
+                ClaveFuente::Temporizador(id, etiqueta, segundos, color) => {
+                    graficos::temporizador(etiqueta, *segundos as i64 * 1000, *color).map(|i| {
+                        Viva::Temporizador(
+                            *id,
+                            etiqueta.clone(),
+                            *segundos,
+                            *color,
+                            Mutex::new(Some((String::new(), Arc::new(i)))),
+                        )
+                    })
+                }
                 ClaveFuente::Texto {
                     texto,
                     tamano,
@@ -809,17 +1003,24 @@ fn hilo_compositor(
             capas
                 .iter()
                 .filter(|(_, _, _, op, _)| *op > 0.0)
-                .filter_map(|(k, r, f, op, pagina)| {
-                    let origen = g.origen(k, *pagina)?;
+                .flat_map(|(k, r, f, op, pagina)| {
+                    if let Some(Viva::Cintillo(c)) = g.vivas.get(k) {
+                        let a = graficos::ANCHO_CINTILLO / graficos::ALTO_CINTILLO;
+                        let r = r.ajustar(a, aspecto_lienzo);
+                        return c.partes([r.x, r.y, r.w, r.h], *op);
+                    }
+                    let Some(origen) = g.origen(k, *pagina) else {
+                        return vec![];
+                    };
                     let a = f.aspecto(g.aspecto(k).unwrap_or(aspecto_lienzo));
                     let r = r.ajustar(a, aspecto_lienzo);
-                    Some(CapaDibujo {
+                    vec![CapaDibujo {
                         origen,
                         rect: [r.x, r.y, r.w, r.h],
                         uv: f.uv(),
                         opacidad: *op,
                         croma: croma_de(f),
-                    })
+                    }]
                 })
                 .collect()
         };
