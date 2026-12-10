@@ -1,6 +1,6 @@
 //! Motor: mantiene vivas las fuentes de todas las escenas, compone a ritmo fijo y alimenta encoders y salidas.
 
-use super::audio::MotorAudio;
+use super::audio::{EntradaMedia, MotorAudio};
 use super::camara::SesionAv;
 use super::compositor::{CapaDibujo, Compositor, Lienzo as LienzoGpu, OrigenCapa, ParamCroma};
 use super::encoder_video::EncoderVideo;
@@ -12,6 +12,7 @@ use super::pantalla::Captura;
 use super::presentacion::Presentacion;
 use super::ranura::Ranura;
 use super::texturas::{self, ImagenCpu};
+use super::video::{AccionVideo, EstadoVideo, Video};
 use obs_core::clock::{Reloj, RitmoFijo};
 use obs_core::media::Paquete;
 use obs_core::proyecto::{Ajustes, Destino, Filtros, Fuente, Lienzo, Proyecto, Rect, Transicion};
@@ -44,6 +45,7 @@ pub enum ClaveFuente {
     Cintillo(String, String, u32, u32),
     Temporizador(u64, String, u32, u32),
     Cuenta(u64, String, u32, u32),
+    Video(String),
 }
 
 /// URL que no se muestra completa en los logs (lleva tokens de alertas o chat).
@@ -105,6 +107,7 @@ impl ClaveFuente {
                 color,
                 ..
             } => ClaveFuente::Cuenta(*id, titulo.clone(), *segundos, *color),
+            Fuente::Video { ruta } => ClaveFuente::Video(ruta.clone()),
         }
     }
 }
@@ -126,6 +129,7 @@ enum Viva {
     ),
     /// Pantalla de espera a pantalla completa.
     Cuenta(CuentaViva),
+    Video(Video),
     /// GIF animado: cuadros con su duración, y cuándo empezó.
     Animada(Vec<(Arc<ImagenCpu>, f32)>, f32, std::time::Instant),
 }
@@ -259,6 +263,8 @@ struct Fuentes {
     errores: HashMap<ClaveFuente, (String, std::time::Instant)>,
     /// Temporizadores por id (sobreviven aunque la capa se recree).
     relojes: HashMap<u64, EstadoReloj>,
+    /// Entrada de audio de los videos (se fija al crear el motor).
+    media: Option<Arc<EntradaMedia>>,
 }
 
 impl Fuentes {
@@ -324,6 +330,7 @@ impl Fuentes {
             Viva::Navegador(n) => n.imagen().map(OrigenCapa::Imagen),
             Viva::Cintillo(c) => Some(OrigenCapa::Imagen(c.tira.clone())),
             Viva::Cuenta(c) => self.texto_cuenta(c).map(OrigenCapa::Imagen),
+            Viva::Video(v) => v.cuadro().map(OrigenCapa::Pixel),
             Viva::Temporizador(id, etiqueta, segundos, color, cache) => {
                 let ms = self.ms_reloj(*id, *segundos);
                 let clave = format!("{}{}", graficos::formato_tiempo(ms), ms <= 10_000);
@@ -349,6 +356,7 @@ impl Fuentes {
                 .map(|(i, _)| i.ancho as f32 / i.alto.max(1) as f32),
             Viva::Cintillo(_) => Some(graficos::ANCHO_CINTILLO / graficos::ALTO_CINTILLO),
             Viva::Cuenta(_) => Some(16.0 / 9.0),
+            Viva::Video(v) => v.aspecto(),
             Viva::Temporizador(_, _, _, _, cache) => cache
                 .lock()
                 .ok()?
@@ -493,7 +501,7 @@ impl Motor {
             Arc::new(Gpu::nueva(ajustes.gpu_dedicada).ok_or("No hay GPU compatible con Metal")?);
         let gpu_nombre = gpu.nombre();
         let compositor = Compositor::nuevo(gpu.clone())?;
-        let (audio, entrada_mic, entrada_sistema) = MotorAudio::nuevo(reloj);
+        let (audio, entrada_mic, entrada_sistema, entrada_media) = MotorAudio::nuevo(reloj);
         audio.control.vol_mic.poner(if ajustes.mic_silenciado {
             0.0
         } else {
@@ -511,7 +519,10 @@ impl Motor {
             .bitrate_kbps
             .store(ajustes.audio_kbps, Ordering::Relaxed);
 
-        let fuentes = Arc::new(Mutex::new(Fuentes::default()));
+        let fuentes = Arc::new(Mutex::new(Fuentes {
+            media: Some(entrada_media),
+            ..Fuentes::default()
+        }));
         let escenario = Arc::new(Mutex::new(Escenario {
             capas: vec![],
             previas: vec![],
@@ -599,6 +610,23 @@ impl Motor {
         }
     }
 
+    /// Controla un video (reproducir, pausar, saltar…).
+    pub fn video(&self, ruta: &str, a: AccionVideo) {
+        let g = self.fuentes.lock().unwrap();
+        if let Some(Viva::Video(v)) = g.vivas.get(&ClaveFuente::Video(ruta.to_string())) {
+            v.controlar(a);
+        }
+    }
+
+    /// Estado de un video para la barra de controles (None si aún no está abierto).
+    pub fn estado_video(&self, ruta: &str) -> Option<EstadoVideo> {
+        let g = self.fuentes.lock().unwrap();
+        match g.vivas.get(&ClaveFuente::Video(ruta.to_string())) {
+            Some(Viva::Video(v)) => Some(v.estado()),
+            _ => None,
+        }
+    }
+
     /// (milisegundos restantes, corriendo) de un temporizador.
     pub fn estado_temporizador(&self, id: u64, segundos: u32) -> (i64, bool) {
         self.fuentes
@@ -681,7 +709,14 @@ impl Motor {
         let k = ClaveFuente::de(f);
         let g = self.fuentes.lock().unwrap();
         InfoFuente {
-            error: g.errores.get(&k).map(|e| e.0.clone()),
+            error: g
+                .errores
+                .get(&k)
+                .map(|e| e.0.clone())
+                .or_else(|| match g.vivas.get(&k) {
+                    Some(Viva::Video(v)) => v.error(),
+                    _ => None,
+                }),
             aspecto: g.aspecto(&k),
             paginas: match g.vivas.get(&k) {
                 Some(Viva::Presentacion(p)) => Some(p.total()),
@@ -981,6 +1016,13 @@ fn hilo_fuentes(
                             Mutex::new(Some((String::new(), Arc::new(i)))),
                         )
                     })
+                }
+                ClaveFuente::Video(ruta) => {
+                    let media = fuentes.lock().unwrap().media.clone();
+                    match media {
+                        Some(m) => Video::abrir(ruta, m).map(Viva::Video),
+                        None => Err("audio no listo".into()),
+                    }
                 }
                 ClaveFuente::Cuenta(id, titulo, segundos, color) => Ok(Viva::Cuenta(CuentaViva {
                     id: *id,

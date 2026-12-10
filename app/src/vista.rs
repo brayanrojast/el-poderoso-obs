@@ -13,7 +13,7 @@ use gpui::{
 };
 use obs_core::proyecto::{Fuente, Lienzo, Tema as TemaProyecto};
 use obs_core::publisher::EstadoDestino;
-use platform_macos::AccionReloj;
+use platform_macos::{AccionReloj, AccionVideo};
 use std::sync::atomic::Ordering;
 
 const ALTO_DOCK: f32 = 300.;
@@ -317,7 +317,8 @@ fn icono_fuente(f: &Fuente) -> &'static str {
         Fuente::Zocalo { .. } => "id-card",
         Fuente::Cintillo { .. } => "newspaper",
         Fuente::Temporizador { .. } => "timer",
-        Fuente::Cuenta { .. } => "timer",
+        Fuente::Cuenta { .. } => "hourglass",
+        Fuente::Video { .. } => "film",
     }
 }
 
@@ -589,6 +590,7 @@ impl Estudio {
                                     "Presentación",
                                     "PDF, PowerPoint o Keynote",
                                 ),
+                                (13, "film", "Video", "MP4 o MOV, con su audio"),
                                 (3, "image", "Imagen o GIF", "Logos, fondos, GIF animados"),
                                 (5, "globe", "Navegador", "Alertas o cualquier página web"),
                             ],
@@ -601,7 +603,7 @@ impl Estudio {
                                 (8, "id-card", "Zócalo", "Nombre y cargo del invitado"),
                                 (9, "newspaper", "Cintillo", "Titulares que pasan abajo"),
                                 (10, "timer", "Temporizador", "Tiempo de cada candidato"),
-                                (12, "timer", "Pantalla de espera", "«Empezamos en 5:00»"),
+                                (12, "hourglass", "Pantalla de espera", "«Empezamos en 5:00»"),
                             ],
                         ),
                         (
@@ -1513,6 +1515,52 @@ impl Estudio {
                     .child(chip_sel(t, format!("reloj-menos-{capa}"), "−30 s", false).on_click(accion(|| AccionReloj::Sumar(-30))))
                     .child(chip_sel(t, format!("reloj-mas-{capa}"), "+30 s", false).on_click(accion(|| AccionReloj::Sumar(30))))
                     .child(chip_sel(t, format!("reloj-rei-{capa}"), "Reiniciar", false).on_click(accion(|| AccionReloj::Reiniciar)))
+            }))
+            .children(self.videos().into_iter().map(|(capa, ruta, nombre, e)| {
+                let accion = |a: AccionVideo| {
+                    let ruta = ruta.clone();
+                    cx.listener(move |this: &mut Estudio, _: &ClickEvent, _, cx| {
+                        this.controlar_video(&ruta, a, cx)
+                    })
+                };
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_center()
+                    .items_center()
+                    .gap_2()
+                    .child(ico("film", 14., t.tenue))
+                    .child(div().text_xs().text_color(t.tenue).max_w(px(200.)).truncate().child(nombre))
+                    .child(
+                        icono_boton(t, format!("video-alt-{capa}"), if e.reproduciendo { "pause" } else { "play" })
+                            .border_1()
+                            .border_color(t.borde)
+                            .on_click(accion(AccionVideo::Alternar)),
+                    )
+                    .child(chip_sel(t, format!("video-menos-{capa}"), "−10 s", false).on_click(accion(AccionVideo::Saltar(-10))))
+                    .child(
+                        div()
+                            .min_w(px(96.))
+                            .text_center()
+                            .font_weight(FontWeight::BOLD)
+                            .child(format!(
+                                "{} / {}",
+                                formato_tiempo(e.posicion_ms as i64),
+                                formato_tiempo(e.duracion_ms as i64)
+                            )),
+                    )
+                    .child(chip_sel(t, format!("video-mas-{capa}"), "+10 s", false).on_click(accion(AccionVideo::Saltar(10))))
+                    .child(
+                        icono_boton(t, format!("video-rei-{capa}"), "rotate-ccw")
+                            .border_1()
+                            .border_color(t.borde)
+                            .on_click(accion(AccionVideo::Reiniciar)),
+                    )
+                    .child(chip_sel(t, format!("video-bucle-{capa}"), "Repetir", e.bucle).on_click(accion(AccionVideo::Bucle)))
+                    .child(
+                        chip_sel(t, format!("video-oir-{capa}"), "Oír en el Mac", e.escuchar)
+                            .on_click(accion(AccionVideo::Escuchar)),
+                    )
             }))
             .when_some(self.estado_presentacion(), |d, (pag, total, nombre)| {
                 d.child(

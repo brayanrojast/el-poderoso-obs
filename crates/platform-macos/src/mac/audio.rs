@@ -50,9 +50,12 @@ impl AtomicF32 {
 pub struct ControlAudio {
     pub vol_mic: AtomicF32,
     pub vol_sistema: AtomicF32,
+    /// Volumen de los videos que se reproducen en la app.
+    pub vol_media: AtomicF32,
     /// Picos por canal [izquierdo, derecho], ya con el volumen aplicado.
     pub pico_mic: [AtomicF32; 2],
     pub pico_sistema: [AtomicF32; 2],
+    pub pico_media: [AtomicF32; 2],
     pub pico_master: [AtomicF32; 2],
     pub bloques: AtomicU64,
     pub subidas_desborde: AtomicU64,
@@ -71,24 +74,35 @@ pub struct MotorAudio {
     hilos: Vec<std::thread::JoinHandle<()>>,
 }
 
+/// Entrada de audio de los videos. La escriben los hilos de reproducción de AVFoundation
+/// (con `try_lock`: si está ocupada se pierde ese pedazo, nunca se bloquea el audio).
+pub struct EntradaMedia {
+    pub productor: Mutex<rtrb::Producer<f32>>,
+}
+
+pub type EntradaCompartida = Arc<Mutex<EntradaAudio>>;
+
 fn ring() -> (rtrb::Producer<f32>, rtrb::Consumer<f32>) {
     rtrb::RingBuffer::new(SAMPLE_RATE as usize * CANALES * 2)
 }
 
 impl MotorAudio {
-    /// Devuelve el motor y las entradas para el micrófono y el audio del sistema.
+    /// Devuelve el motor y las entradas para el micrófono, el audio del sistema y los videos.
     pub fn nuevo(
         reloj: Reloj,
     ) -> (
         MotorAudio,
-        Arc<Mutex<EntradaAudio>>,
-        Arc<Mutex<EntradaAudio>>,
+        EntradaCompartida,
+        EntradaCompartida,
+        Arc<EntradaMedia>,
     ) {
         let control = Arc::new(ControlAudio {
             vol_mic: AtomicF32::nuevo(1.0),
             vol_sistema: AtomicF32::nuevo(1.0),
+            vol_media: AtomicF32::nuevo(1.0),
             pico_mic: [AtomicF32::nuevo(0.0), AtomicF32::nuevo(0.0)],
             pico_sistema: [AtomicF32::nuevo(0.0), AtomicF32::nuevo(0.0)],
+            pico_media: [AtomicF32::nuevo(0.0), AtomicF32::nuevo(0.0)],
             pico_master: [AtomicF32::nuevo(0.0), AtomicF32::nuevo(0.0)],
             bloques: AtomicU64::new(0),
             subidas_desborde: AtomicU64::new(0),
@@ -97,6 +111,7 @@ impl MotorAudio {
         });
         let (p_mic, c_mic) = ring();
         let (p_sis, c_sis) = ring();
+        let (p_med, c_med) = ring();
         let (p_mez, c_mez) = rtrb::RingBuffer::<f32>::new(MUESTRAS_BLOQUE * 64);
         let inicio_us = reloj.ahora_us();
         let salida: SalidaPaquetes = Arc::new(Mutex::new(None));
@@ -105,7 +120,7 @@ impl MotorAudio {
         let c1 = control.clone();
         let mezcla = std::thread::Builder::new()
             .name("audio-mezcla".into())
-            .spawn(move || hilo_mezcla(reloj, inicio_us, c_mic, c_sis, p_mez, c1))
+            .spawn(move || hilo_mezcla(reloj, inicio_us, [c_mic, c_sis, c_med], p_mez, c1))
             .expect("hilo audio");
         let c2 = control.clone();
         let s2 = salida.clone();
@@ -123,6 +138,9 @@ impl MotorAudio {
             },
             Arc::new(Mutex::new(EntradaAudio::nueva(p_mic))),
             Arc::new(Mutex::new(EntradaAudio::nueva(p_sis))),
+            Arc::new(EntradaMedia {
+                productor: Mutex::new(p_med),
+            }),
         )
     }
 }
@@ -163,13 +181,14 @@ fn leer_fuente(c: &mut rtrb::Consumer<f32>, destino: &mut [f32; MUESTRAS_BLOQUE]
 fn hilo_mezcla(
     reloj: Reloj,
     inicio_us: i64,
-    mut mic: rtrb::Consumer<f32>,
-    mut sis: rtrb::Consumer<f32>,
+    fuentes: [rtrb::Consumer<f32>; 3],
     mut salida: rtrb::Producer<f32>,
     control: Arc<ControlAudio>,
 ) {
+    let [mut mic, mut sis, mut med] = fuentes;
     let mut b_mic = [0f32; MUESTRAS_BLOQUE];
     let mut b_sis = [0f32; MUESTRAS_BLOQUE];
+    let mut b_med = [0f32; MUESTRAS_BLOQUE];
     let mut mezcla = [0f32; MUESTRAS_BLOQUE];
     let mut hechos: u64 = 0;
     let periodo_us = BLOQUE as f64 * 1e6 / SAMPLE_RATE as f64;
@@ -190,10 +209,14 @@ fn hilo_mezcla(
         while hechos < objetivo {
             let hay_mic = leer_fuente(&mut mic, &mut b_mic);
             let hay_sis = leer_fuente(&mut sis, &mut b_sis);
+            let hay_med = leer_fuente(&mut med, &mut b_med);
             let (gm, gs) = (control.vol_mic.leer(), control.vol_sistema.leer());
+            let gv = control.vol_media.leer();
             mezcla.fill(0.0);
             audio::mezclar_en(&mut mezcla, &b_mic, gm);
             audio::mezclar_en(&mut mezcla, &b_sis, gs);
+            audio::mezclar_en(&mut mezcla, &b_med, gv);
+            let pv = audio::picos(&b_med);
             audio::limitar(&mut mezcla);
             let pm = audio::picos(&b_mic);
             let ps = audio::picos(&b_sis);
@@ -208,6 +231,11 @@ fn hilo_mezcla(
                 control.pico_sistema[c].poner(audio::caer(
                     control.pico_sistema[c].leer(),
                     if hay_sis { ps[c] * gs } else { 0.0 },
+                    caida,
+                ));
+                control.pico_media[c].poner(audio::caer(
+                    control.pico_media[c].leer(),
+                    if hay_med { pv[c] * gv } else { 0.0 },
                     caida,
                 ));
                 control.pico_master[c].poner(audio::caer(

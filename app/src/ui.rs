@@ -10,7 +10,7 @@ use platform_macos::camara::{self, InfoDispositivo};
 use platform_macos::dialogos::{self, Campo};
 use platform_macos::pantalla::{self, InfoPantalla, InfoVentana};
 use platform_macos::permisos::{self, Permiso};
-use platform_macos::{llavero, AccionReloj, Motor};
+use platform_macos::{llavero, AccionReloj, AccionVideo, EstadoVideo, Motor};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -449,8 +449,11 @@ impl Estudio {
         if self.revisar_cuenta(cx) {
             redibujar = true;
         }
-        // Temporizadores corriendo: actualizar sus controles.
-        if self.tics.is_multiple_of(5) && self.temporizadores().iter().any(|t| t.4) {
+        // Temporizadores o videos corriendo: actualizar sus controles.
+        if self.tics.is_multiple_of(5)
+            && (self.temporizadores().iter().any(|t| t.4)
+                || self.videos().iter().any(|v| v.3.reproduciendo))
+        {
             redibujar = true;
         }
         if redibujar {
@@ -848,6 +851,7 @@ impl Estudio {
             9 => self.pedir_grafico(Grafico::Cintillo, None),
             10 => self.pedir_grafico(Grafico::Temporizador, None),
             12 => self.pedir_grafico(Grafico::Cuenta, None),
+            13 => self.pedir_video(cx),
             11 => self.pedir_teams(),
             _ => {}
         }
@@ -1154,6 +1158,103 @@ impl Estudio {
         let ops = l.iter().map(|d| d.nombre.clone()).collect();
         let rx = dialogos::elegir("Micrófono", "¿Qué micrófono quieres usar?", ops, "Usar");
         self.pendientes.push(Pendiente::ElegirMicrofono(l, rx));
+    }
+
+    pub fn pedir_video(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Agregar video".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(rutas))) = rx.await else {
+                return;
+            };
+            let Some(r) = rutas.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |v, cx| {
+                let ext = r
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                if !platform_macos::video::EXTENSIONES.contains(&ext.as_str()) {
+                    v.avisar("Elige un video MP4, MOV o M4V");
+                    v.refrescar(cx);
+                    return;
+                }
+                let nombre = r
+                    .file_stem()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or("Video".into());
+                log::info!("Video agregado (.{ext})");
+                v.agregar_capa(
+                    nombre,
+                    Fuente::Video {
+                        ruta: r.to_string_lossy().to_string(),
+                    },
+                    Rect {
+                        x: 0.1,
+                        y: 0.1,
+                        w: 0.8,
+                        h: 0.8,
+                    },
+                    Rect {
+                        x: 0.0,
+                        y: 0.3,
+                        w: 1.0,
+                        h: 0.4,
+                    },
+                    16.0 / 9.0,
+                    cx,
+                );
+                v.avisar("Video agregado: dale ▶ en la barra de abajo del lienzo");
+            });
+        })
+        .detach();
+    }
+
+    /// Videos de la escena: (id de capa, ruta, nombre, estado).
+    pub fn videos(&self) -> Vec<(u64, String, String, EstadoVideo)> {
+        let Some(m) = &self.motor else {
+            return vec![];
+        };
+        self.proyecto
+            .escena()
+            .capas
+            .iter()
+            .filter_map(|c| match &c.fuente {
+                Fuente::Video { ruta } => m
+                    .estado_video(ruta)
+                    .map(|e| (c.id, ruta.clone(), c.nombre.clone(), e)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn controlar_video(&mut self, ruta: &str, a: AccionVideo, cx: &mut Context<Self>) {
+        if let Some(m) = &self.motor {
+            m.video(ruta, a);
+        }
+        self.refrescar(cx);
+    }
+
+    /// ⌘⇧V: reproduce o pausa el video elegido (o el primero de la escena).
+    pub fn alternar_video(&mut self, cx: &mut Context<Self>) {
+        let vs = self.videos();
+        let v = vs
+            .iter()
+            .find(|v| Some(v.0) == self.seleccion)
+            .or(vs.first())
+            .map(|v| v.1.clone());
+        match v {
+            Some(ruta) => self.controlar_video(&ruta, AccionVideo::Alternar, cx),
+            None => {
+                self.avisar("No hay videos en esta escena: agrégalo con + → Video");
+                self.refrescar(cx);
+            }
+        }
     }
 
     pub fn pedir_imagen(&mut self, cx: &mut Context<Self>) {

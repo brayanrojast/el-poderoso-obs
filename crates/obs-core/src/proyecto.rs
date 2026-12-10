@@ -132,6 +132,10 @@ pub enum Fuente {
         segundos: u32,
         color: u32,
     },
+    /// Video (MP4, MOV, M4V) con su audio; se controla desde la barra de la app.
+    Video {
+        ruta: String,
+    },
     /// Pantalla de espera: «Empezamos en 4:59» a pantalla completa. `id` es su reloj en el motor;
     /// al llegar a cero pasa sola a la escena `despues` (si existe).
     Cuenta {
@@ -167,6 +171,7 @@ impl Fuente {
             Fuente::Cintillo { .. } => "»",
             Fuente::Temporizador { .. } => "◷",
             Fuente::Cuenta { .. } => "⏱",
+            Fuente::Video { .. } => "▶",
         }
     }
 
@@ -183,6 +188,7 @@ impl Fuente {
             Fuente::Cintillo { .. } => "Cintillo",
             Fuente::Temporizador { .. } => "Temporizador",
             Fuente::Cuenta { .. } => "Cuenta regresiva",
+            Fuente::Video { .. } => "Video",
         }
     }
 }

@@ -31,6 +31,8 @@ actions!(
         AgregarTemporizador,
         AgregarTeams,
         AgregarCuenta,
+        AgregarVideo,
+        AlternarVideo,
         AlternarTemporizador,
         Proyector,
         PaginaAnterior,
@@ -108,6 +110,8 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
     en_estudio!(AgregarTemporizador, |e, cx| e.agregar_tipo(10, cx));
     en_estudio!(AgregarTeams, |e, cx| e.agregar_tipo(11, cx));
     en_estudio!(AgregarCuenta, |e, cx| e.agregar_tipo(12, cx));
+    en_estudio!(AgregarVideo, |e, cx| e.agregar_tipo(13, cx));
+    en_estudio!(AlternarVideo, |e, cx| e.alternar_video(cx));
     en_estudio!(Proyector, |e, cx| e.alternar_proyector(cx));
     en_estudio!(AlternarTemporizador, |e, cx| e.alternar_temporizador(cx));
     en_estudio!(PaginaSiguiente, |e, cx| e.pagina(1, cx));
@@ -140,6 +144,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
         KeyBinding::new("cmd-,", Ajustes, None),
         KeyBinding::new("cmd-z", Deshacer, None),
         KeyBinding::new("cmd-t", AlternarTemporizador, None),
+        KeyBinding::new("cmd-shift-v", AlternarVideo, None),
         KeyBinding::new("cmd-shift-f", Proyector, None),
         KeyBinding::new("cmd-shift-p", AgregarPresentacion, None),
         // Presentaciones: flechas y los controles de diapositivas (envían Re Pág / Av Pág).
@@ -213,6 +218,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
                     "Presentación (PDF, PowerPoint, Keynote)…",
                     AgregarPresentacion,
                 ),
+                MenuItem::action("Video (MP4, MOV)…", AgregarVideo),
                 MenuItem::action("Chat de YouTube o Twitch…", AgregarChat),
                 MenuItem::action("Invitado de Microsoft Teams…", AgregarTeams),
                 MenuItem::separator(),
@@ -234,6 +240,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
                 MenuItem::action("Página siguiente", PaginaSiguiente),
                 MenuItem::action("Página anterior", PaginaAnterior),
                 MenuItem::action("Iniciar / pausar temporizador", AlternarTemporizador),
+                MenuItem::action("Reproducir / pausar video", AlternarVideo),
                 MenuItem::separator(),
                 MenuItem::action("Abrir carpeta de grabaciones", AbrirGrabaciones),
             ],

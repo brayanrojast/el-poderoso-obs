@@ -15,7 +15,9 @@ pub mod permisos;
 pub mod presentacion;
 pub mod ranura;
 pub mod texturas;
+pub mod video;
 
 pub use gpu::Gpu;
 pub use motor::{AccionReloj, Motor};
 pub use ranura::{PixelBuffer, Ranura};
+pub use video::{AccionVideo, EstadoVideo};
