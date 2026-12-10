@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Fotos por segundo de la página.
-const FPS: f64 = 15.0;
+const FPS: f64 = 10.0;
 
 struct Compartido {
     ultima: Mutex<Option<Arc<ImagenCpu>>>,

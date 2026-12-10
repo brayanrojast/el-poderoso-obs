@@ -413,8 +413,10 @@ impl Estudio {
             if minuto > self.ultimo_minuto_log {
                 self.ultimo_minuto_log = minuto;
                 let mut linea = format!(
-                    "En vivo {minuto} min — {} fps, {} frames perdidos",
+                    "En vivo {minuto} min — {} fps (máx {} ms), temperatura {}, {} frames perdidos",
                     m.estado.fps_real.load(Ordering::Relaxed),
+                    m.estado.ms_max.load(Ordering::Relaxed),
+                    platform_macos::motor::estado_termico(),
                     m.estado
                         .frames_perdidos
                         .load(Ordering::Relaxed)
@@ -2315,6 +2317,21 @@ impl Estudio {
                         m.estado.atraso_max.load(Ordering::Relaxed),
                         m.estado.frames_perdidos.load(Ordering::Relaxed)
                     ),
+                ));
+                let e = &m.estado.etapas_max;
+                extra.push((
+                    "Etapas (peor del último segundo)".into(),
+                    format!(
+                        "fuentes {} ms, subir imágenes {} ms, GPU {} ms, encoder {} ms",
+                        e[0].load(Ordering::Relaxed),
+                        e[1].load(Ordering::Relaxed),
+                        e[2].load(Ordering::Relaxed),
+                        e[3].load(Ordering::Relaxed)
+                    ),
+                ));
+                extra.push((
+                    "Temperatura".into(),
+                    platform_macos::motor::estado_termico().into(),
                 ));
                 extra.push((
                     "Encoder por hardware".into(),

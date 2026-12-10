@@ -108,6 +108,9 @@ pub struct Compositor {
     muestreo: Retained<ProtocolObject<dyn MTLSamplerState>>,
     /// Texturas de imágenes/texto ya subidas, por puntero del Arc.
     subidas: HashMap<usize, (std::sync::Weak<ImagenCpu>, Textura)>,
+    /// Tiempos del último `componer` (µs): subir imágenes y esperar a la GPU.
+    pub us_subida: u64,
+    pub us_gpu: u64,
     frames: u64,
 }
 
@@ -181,6 +184,8 @@ impl Compositor {
             pipeline_croma,
             muestreo,
             subidas: HashMap::new(),
+            us_subida: 0,
+            us_gpu: 0,
             frames: 0,
         })
     }
@@ -277,6 +282,13 @@ impl Compositor {
                 return Some(t.clone());
             }
         }
+        let t0 = std::time::Instant::now();
+        let r = self.subir_nueva(img, clave);
+        self.us_subida += t0.elapsed().as_micros() as u64;
+        r
+    }
+
+    fn subir_nueva(&mut self, img: &Arc<ImagenCpu>, clave: usize) -> Option<Textura> {
         let td = unsafe {
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
                 MTLPixelFormat::BGRA8Unorm,
@@ -311,6 +323,8 @@ impl Compositor {
 
     /// Dibuja las capas y devuelve el frame NV12 listo para la preview y el encoder.
     pub fn componer(&mut self, lienzo: &Lienzo, capas: &[CapaDibujo]) -> Option<PixelBuffer> {
+        self.us_subida = 0;
+        self.us_gpu = 0;
         // Limpiar texturas de imágenes que ya no se usan.
         self.subidas.retain(|_, (w, _)| w.strong_count() > 0);
 
@@ -489,7 +503,9 @@ impl Compositor {
         }
         cb.commit();
         // Esperar a la GPU (no copia nada a la CPU): el buffer queda listo para gpui y VideoToolbox.
+        let t0 = std::time::Instant::now();
         cb.waitUntilCompleted();
+        self.us_gpu = t0.elapsed().as_micros() as u64;
         drop(vivas);
         self.frames += 1;
         if self.frames.is_multiple_of(300) {

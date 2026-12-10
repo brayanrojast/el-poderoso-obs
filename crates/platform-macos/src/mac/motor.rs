@@ -374,6 +374,8 @@ pub struct EstadoMotor {
     /// Mayor atraso al despertar para un frame en el último segundo (ms): si es alto, macOS
     /// está frenando el hilo (no es la GPU).
     pub atraso_max: AtomicU32,
+    /// Peor tiempo del último segundo por etapa (ms): fuentes, subir imágenes, GPU, encoder.
+    pub etapas_max: [AtomicU32; 4],
     pub frames_perdidos: AtomicU64,
     pub frames: AtomicU64,
     pub hardware: AtomicBool,
@@ -937,6 +939,18 @@ fn hilo_fuentes(
     }
 }
 
+/// Temperatura según macOS. Si está caliente, macOS baja la velocidad de la CPU y la GPU.
+pub fn estado_termico() -> &'static str {
+    use objc2_foundation::{NSProcessInfo, NSProcessInfoThermalState as T};
+    match NSProcessInfo::processInfo().thermalState() {
+        T::Nominal => "normal",
+        T::Fair => "tibio",
+        T::Serious => "caliente (macOS ya frena la CPU)",
+        T::Critical => "crítico (macOS frena mucho)",
+        _ => "desconocido",
+    }
+}
+
 /// El hilo del video es urgente: que macOS no lo deje para después cuando hay carga.
 fn prioridad_video() {
     extern "C" {
@@ -983,6 +997,7 @@ fn hilo_compositor(
     let mut n: u64 = 0;
     let mut contador_seg = (reloj.ahora_us(), 0u32);
     let (mut max_seg, mut atraso_seg) = (0i64, 0i64);
+    let mut etapas = [0u64; 4];
     prioridad_video();
     while !detener.load(Ordering::Relaxed) {
         let (ajustes, capas_h, capas_v): (Ajustes, CapasLienzo, CapasLienzo) = {
@@ -1064,11 +1079,17 @@ fn hilo_compositor(
 
         let pts = objetivo;
         let dur = ritmo.periodo_us();
+        let t = std::time::Instant::now();
         let ch = dibujar(&capas_h, lh);
+        etapas[0] = etapas[0].max(t.elapsed().as_micros() as u64);
         if let Some(pb) = compositor.componer(lh, &ch) {
+            etapas[1] = etapas[1].max(compositor.us_subida);
+            etapas[2] = etapas[2].max(compositor.us_gpu);
+            let t = std::time::Instant::now();
             if let Some(e) = encoders.lock().unwrap().h.as_mut() {
                 e.codificar(&pb, pts, dur);
             }
+            etapas[3] = etapas[3].max(t.elapsed().as_micros() as u64);
             preview_h.poner(pb);
         }
         let con_v = ajustes.vertical_activo || encoders.lock().unwrap().v.is_some();
@@ -1101,6 +1122,10 @@ fn hilo_compositor(
             estado
                 .atraso_max
                 .store((atraso_seg.max(0) / 1000) as u32, Ordering::Relaxed);
+            for (a, v) in estado.etapas_max.iter().zip(etapas) {
+                a.store((v / 1000) as u32, Ordering::Relaxed);
+            }
+            etapas = [0; 4];
             contador_seg = (fin, 0);
             (max_seg, atraso_seg) = (0, 0);
         }
