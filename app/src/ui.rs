@@ -145,6 +145,8 @@ pub struct Estudio {
     ultimo_minuto_log: u64,
     tics: u32,
     pub vista_lienzos: Option<gpui::Entity<crate::vista::VistaLienzos>>,
+    /// Ventana limpia con la salida, para compartirla en Teams o Zoom.
+    pub proyector: Option<gpui::WindowHandle<crate::vista::VistaProyector>>,
     pub vista_panel: Option<gpui::Entity<crate::vista::VistaPanel>>,
     pub emergente: Option<Emergente>,
     ventana_activa: bool,
@@ -276,12 +278,19 @@ impl Estudio {
             bytes_previos: HashMap::new(),
             ultimo_toque: None,
             vista_lienzos,
+            proyector: None,
             vista_panel,
         }
     }
 
     /// Llegó un frame compuesto: solo se redibujan los lienzos.
     fn frame_nuevo(&mut self, cx: &mut Context<Self>) {
+        // El proyector va siempre a ritmo completo: Teams lo captura aunque esta ventana esté atrás.
+        if let Some(p) = self.proyector {
+            if p.update(cx, |_, _, cx| cx.notify()).is_err() {
+                self.proyector = None;
+            }
+        }
         if !self.proyecto.ajustes.vista_previa {
             return;
         }
@@ -1532,6 +1541,41 @@ impl Estudio {
         }
     }
 
+    /// Abre o cierra la ventana Proyector (la salida limpia, para compartirla en Teams o Zoom).
+    pub fn alternar_proyector(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.proyector.take() {
+            if p.update(cx, |_, window, _| window.remove_window()).is_ok() {
+                return;
+            }
+        }
+        let yo = cx.entity().downgrade();
+        let bounds = gpui::Bounds::centered(None, gpui::size(gpui::px(960.), gpui::px(540.)), cx);
+        let r = cx.open_window(
+            gpui::WindowOptions {
+                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(format!("{} – Proyector", obs_core::NOMBRE_APP).into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|_| crate::vista::VistaProyector(yo)),
+        );
+        match r {
+            Ok(h) => {
+                self.proyector = Some(h);
+                self.avisar("Proyector abierto. En Teams: Compartir → Ventana → «Proyector», con «Incluir el sonido de la computadora»");
+                log::info!("Proyector abierto");
+            }
+            Err(e) => {
+                log::warn!("Proyector: {e}");
+                self.avisar("No se pudo abrir el proyector");
+            }
+        }
+        self.refrescar(cx);
+    }
+
     /// Invitado de una reunión de Microsoft Teams: captura la ventana de la reunión.
     pub fn pedir_teams(&mut self) {
         let (tx, rx) = mpsc::channel();
@@ -2252,9 +2296,11 @@ impl Estudio {
                 extra.push((
                     "Composición".into(),
                     format!(
-                        "{} fps reales, {} ms/frame, {} frames perdidos",
+                        "{} fps reales, {} ms/frame (máx {} ms, atraso máx {} ms), {} frames perdidos",
                         m.estado.fps_real.load(Ordering::Relaxed),
                         m.estado.ms_frame.load(Ordering::Relaxed),
+                        m.estado.ms_max.load(Ordering::Relaxed),
+                        m.estado.atraso_max.load(Ordering::Relaxed),
                         m.estado.frames_perdidos.load(Ordering::Relaxed)
                     ),
                 ));

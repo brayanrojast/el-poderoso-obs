@@ -332,7 +332,7 @@ pub struct Ajustes {
     pub transicion_ms: u32,
     /// Vista previa encendida (apagarla ahorra CPU; la transmisión no cambia).
     pub vista_previa: bool,
-    /// Componer en la GPU dedicada (más potencia, más calor). Se aplica al reiniciar.
+    /// Componer en la GPU dedicada (más potencia; la integrada no alcanza con muchas fuentes). Se aplica al reiniciar.
     pub gpu_dedicada: bool,
 }
 
@@ -356,7 +356,7 @@ impl Default for Ajustes {
             transicion: Transicion::Fundido,
             transicion_ms: 300,
             vista_previa: true,
-            gpu_dedicada: false,
+            gpu_dedicada: true,
         }
     }
 }

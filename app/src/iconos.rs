@@ -18,6 +18,7 @@ static ICONOS: &[(&str, &[u8])] = iconos!(
     "arrow-up",
     "bookmark",
     "check",
+    "cast",
     "timer",
     "newspaper",
     "id-card",

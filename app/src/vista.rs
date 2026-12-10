@@ -37,6 +37,25 @@ impl Oyente {
 /// Los lienzos: se redibujan con cada frame nuevo (30 por segundo) sin tocar el resto.
 pub struct VistaLienzos(pub WeakEntity<Estudio>);
 
+/// Ventana Proyector: solo la salida horizontal sobre negro, sin controles.
+pub struct VistaProyector(pub WeakEntity<Estudio>);
+
+impl Render for VistaProyector {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame = self
+            .0
+            .upgrade()
+            .and_then(|e| e.read(cx).motor.as_ref().and_then(|m| m.preview_h.tomar()));
+        div()
+            .size_full()
+            .bg(rgb(0x000000))
+            .relative()
+            .when_some(frame, |d, pb| {
+                d.child(gpui::surface(cv(&pb)).absolute().size_full())
+            })
+    }
+}
+
 /// Panel inferior y barra de estado: se redibujan al cambiar algo y unas 10 veces por segundo (medidores).
 pub struct VistaPanel(pub WeakEntity<Estudio>);
 
@@ -1023,15 +1042,22 @@ impl Estudio {
                             .flex_row()
                             .gap_1()
                             .child(
-                                chip_sel(t, "gpu-int", "Integrada (menos calor)", !a.gpu_dedicada)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.elegir_gpu(false, cx)),
-                                    ),
+                                chip_sel(
+                                    t,
+                                    "gpu-int",
+                                    "Integrada (menos calor, menos fluida)",
+                                    !a.gpu_dedicada,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.elegir_gpu(false, cx))),
                             )
                             .child(
-                                chip_sel(t, "gpu-ded", "Dedicada AMD", a.gpu_dedicada).on_click(
-                                    cx.listener(|this, _, _, cx| this.elegir_gpu(true, cx)),
-                                ),
+                                chip_sel(
+                                    t,
+                                    "gpu-ded",
+                                    "Dedicada AMD (recomendada)",
+                                    a.gpu_dedicada,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.elegir_gpu(true, cx))),
                             ),
                     )
                     .child(
@@ -1346,6 +1372,25 @@ impl Estudio {
                 icono_boton(t, "rehacer", "redo-2")
                     .when(!self.historial.puede_rehacer(), |d| d.opacity(0.35))
                     .on_click(cx.listener(|this, _, _, cx| this.rehacer(cx))),
+            )
+            .child(
+                div()
+                    .id("proyector")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .h(px(26.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(t.borde)
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(self.proyector.is_some(), |d| d.bg(t.seleccion))
+                    .child(ico("cast", 14., t.tenue))
+                    .child("Proyector")
+                    .on_click(cx.listener(|this, _, _, cx| this.alternar_proyector(cx))),
             )
             .child(icono_boton(t, "ajustes", "settings").on_click(
                 cx.listener(|this, _, _, cx| this.abrir_emergente(Emergente::Ajustes, cx)),

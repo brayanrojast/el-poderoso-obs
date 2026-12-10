@@ -369,6 +369,11 @@ struct Encoders {
 pub struct EstadoMotor {
     pub fps_real: AtomicU32,
     pub ms_frame: AtomicU32,
+    /// Frame más lento del último segundo (ms).
+    pub ms_max: AtomicU32,
+    /// Mayor atraso al despertar para un frame en el último segundo (ms): si es alto, macOS
+    /// está frenando el hilo (no es la GPU).
+    pub atraso_max: AtomicU32,
     pub frames_perdidos: AtomicU64,
     pub frames: AtomicU64,
     pub hardware: AtomicBool,
@@ -412,6 +417,7 @@ pub struct Motor {
 impl Motor {
     pub fn nuevo(ajustes: &Ajustes) -> Result<Motor, String> {
         let reloj = Reloj::nuevo();
+        sin_reposo();
         let gpu =
             Arc::new(Gpu::nueva(ajustes.gpu_dedicada).ok_or("No hay GPU compatible con Metal")?);
         let gpu_nombre = gpu.nombre();
@@ -931,6 +937,34 @@ fn hilo_fuentes(
     }
 }
 
+/// El hilo del video es urgente: que macOS no lo deje para después cuando hay carga.
+fn prioridad_video() {
+    extern "C" {
+        fn pthread_set_qos_class_self_np(qos: u32, relativa: i32) -> i32;
+    }
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    let r = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+    if r != 0 {
+        log::warn!("No se pudo subir la prioridad del video ({r})");
+    }
+}
+
+/// Evita que macOS ponga la app en reposo (App Nap) y atrase sus temporizadores: con la
+/// ventana tapada o en otro escritorio la transmisión seguiría a tirones.
+fn sin_reposo() {
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+    static HECHO: std::sync::Once = std::sync::Once::new();
+    HECHO.call_once(|| {
+        let opciones = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+            | NSActivityOptions::LatencyCritical;
+        let token = NSProcessInfo::processInfo()
+            .beginActivityWithOptions_reason(opciones, &NSString::from_str("Transmisión en vivo"));
+        // Dura toda la vida de la app.
+        std::mem::forget(token);
+        log::info!("Reposo de macOS (App Nap) desactivado para el video");
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn hilo_compositor(
     reloj: Reloj,
@@ -948,6 +982,8 @@ fn hilo_compositor(
     let mut t0 = reloj.ahora_us();
     let mut n: u64 = 0;
     let mut contador_seg = (reloj.ahora_us(), 0u32);
+    let (mut max_seg, mut atraso_seg) = (0i64, 0i64);
+    prioridad_video();
     while !detener.load(Ordering::Relaxed) {
         let (ajustes, capas_h, capas_v): (Ajustes, CapasLienzo, CapasLienzo) = {
             let mut e = escenario.lock().unwrap();
@@ -996,6 +1032,7 @@ fn hilo_compositor(
             continue;
         }
         let inicio = reloj.ahora_us();
+        atraso_seg = atraso_seg.max(inicio - objetivo);
 
         let dibujar = |capas: &CapasLienzo, lienzo: &LienzoGpu| -> Vec<CapaDibujo> {
             let g = fuentes.lock().unwrap();
@@ -1055,9 +1092,17 @@ fn hilo_compositor(
             .store(((fin - inicio) / 1000) as u32, Ordering::Relaxed);
         estado.frames.fetch_add(1, Ordering::Relaxed);
         contador_seg.1 += 1;
+        max_seg = max_seg.max(fin - inicio);
         if fin - contador_seg.0 >= 1_000_000 {
             estado.fps_real.store(contador_seg.1, Ordering::Relaxed);
+            estado
+                .ms_max
+                .store((max_seg / 1000) as u32, Ordering::Relaxed);
+            estado
+                .atraso_max
+                .store((atraso_seg.max(0) / 1000) as u32, Ordering::Relaxed);
             contador_seg = (fin, 0);
+            (max_seg, atraso_seg) = (0, 0);
         }
         n += 1;
     }

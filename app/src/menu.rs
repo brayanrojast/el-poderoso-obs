@@ -31,6 +31,7 @@ actions!(
         AgregarTemporizador,
         AgregarTeams,
         AlternarTemporizador,
+        Proyector,
         PaginaAnterior,
         LienzoVertical,
         CambiarTema,
@@ -105,6 +106,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
     en_estudio!(AgregarCintillo, |e, cx| e.agregar_tipo(9, cx));
     en_estudio!(AgregarTemporizador, |e, cx| e.agregar_tipo(10, cx));
     en_estudio!(AgregarTeams, |e, cx| e.agregar_tipo(11, cx));
+    en_estudio!(Proyector, |e, cx| e.alternar_proyector(cx));
     en_estudio!(AlternarTemporizador, |e, cx| e.alternar_temporizador(cx));
     en_estudio!(PaginaSiguiente, |e, cx| e.pagina(1, cx));
     en_estudio!(PaginaAnterior, |e, cx| e.pagina(-1, cx));
@@ -136,6 +138,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
         KeyBinding::new("cmd-,", Ajustes, None),
         KeyBinding::new("cmd-z", Deshacer, None),
         KeyBinding::new("cmd-t", AlternarTemporizador, None),
+        KeyBinding::new("cmd-shift-f", Proyector, None),
         KeyBinding::new("cmd-shift-p", AgregarPresentacion, None),
         // Presentaciones: flechas y los controles de diapositivas (envían Re Pág / Av Pág).
         KeyBinding::new("right", PaginaSiguiente, None),
@@ -235,6 +238,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
         Menu {
             name: "Ver".into(),
             items: vec![
+                MenuItem::action("Proyector (para compartir en Teams o Zoom)", Proyector),
                 MenuItem::action("Lienzo vertical 9:16", LienzoVertical),
                 MenuItem::action("Tema claro / oscuro", CambiarTema),
                 MenuItem::separator(),
