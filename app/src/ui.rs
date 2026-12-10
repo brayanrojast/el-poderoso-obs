@@ -33,6 +33,8 @@ pub enum Pendiente {
     RenombrarEscena(usize, Receiver<Option<Vec<String>>>),
     BorrarEscena(usize, Receiver<bool>),
     RenombrarCapa(u64, Receiver<Option<Vec<String>>>),
+    TipoFuente(Receiver<Option<usize>>),
+    Calidad(Receiver<Option<usize>>),
 }
 
 /// Plataformas sugeridas al agregar un destino.
@@ -95,6 +97,8 @@ pub struct Estudio {
     pub inicio_grabacion: Option<Instant>,
     pub ultima_grabacion: Option<std::path::PathBuf>,
     pub permiso_pantalla: Permiso,
+    /// Uso de CPU (%) y memoria (MB) de la app, medido cada 2 s.
+    pub uso: Arc<std::sync::Mutex<(f32, u64)>>,
     frames_vistos: (u64, u64),
     ultimo_minuto_log: u64,
 }
@@ -161,6 +165,7 @@ impl Estudio {
             inicio_grabacion: None,
             ultima_grabacion: None,
             permiso_pantalla,
+            uso: medir_uso(),
             frames_vistos: (0, 0),
             ultimo_minuto_log: 0,
         }
@@ -486,6 +491,31 @@ impl Estudio {
                 }
                 None
             }
+            Pendiente::TipoFuente(rx) => {
+                let r = recibir!(rx, Pendiente::TipoFuente(rx));
+                match r {
+                    Some(0) => self.pedir_pantalla(),
+                    Some(1) => self.pedir_ventana(),
+                    Some(2) => self.pedir_camara(),
+                    Some(3) => self.pedir_imagen(cx),
+                    Some(4) => self.pedir_texto(None),
+                    _ => {}
+                }
+                None
+            }
+            Pendiente::Calidad(rx) => {
+                let r = recibir!(rx, Pendiente::Calidad(rx));
+                if let Some((_, w, h, fps, kbps)) = r.and_then(|i| CALIDADES.get(i)).copied() {
+                    let a = &mut self.proyecto.ajustes;
+                    a.ancho = w;
+                    a.alto = h;
+                    a.fps = fps;
+                    a.bitrate_kbps = kbps;
+                    a.bitrate_vertical_kbps = kbps * 3 / 4;
+                    self.cambio(cx);
+                }
+                None
+            }
             Pendiente::RenombrarCapa(id, rx) => {
                 let r = recibir!(rx, Pendiente::RenombrarCapa(id, rx));
                 if let Some(v) = r {
@@ -543,6 +573,39 @@ impl Estudio {
             p.ancho as f32 / p.alto.max(1) as f32,
             cx,
         );
+    }
+
+    /// Menú «+» de fuentes.
+    pub fn pedir_fuente(&mut self) {
+        let ops = vec![
+            "🖥  Pantalla".to_string(),
+            "▢  Ventana".to_string(),
+            "◉  Cámara".to_string(),
+            "▣  Imagen".to_string(),
+            "T  Texto".to_string(),
+        ];
+        let rx = dialogos::elegir(
+            "Agregar fuente",
+            "¿Qué quieres agregar a la escena?",
+            ops,
+            "Siguiente",
+        );
+        self.pendientes.push(Pendiente::TipoFuente(rx));
+    }
+
+    pub fn pedir_calidad(&mut self) {
+        if self.inicio_vivo.is_some() || self.inicio_grabacion.is_some() {
+            self.avisar("Detén la transmisión y la grabación para cambiar la calidad");
+            return;
+        }
+        let ops = CALIDADES.iter().map(|c| c.0.to_string()).collect();
+        let rx = dialogos::elegir(
+            "Calidad",
+            "Resolución, fotogramas y bitrate del video.",
+            ops,
+            "Usar",
+        );
+        self.pendientes.push(Pendiente::Calidad(rx));
     }
 
     pub fn pedir_pantalla(&mut self) {
@@ -1020,7 +1083,13 @@ impl Estudio {
     }
 
     fn empezar(&mut self, id: u64, lienzo: Lienzo, modo: ModoArrastre, pos: Point<Pixels>) {
-        if let Some(c) = self.proyecto.escena().capas.iter().find(|c| c.id == id) {
+        if let Some(c) = self
+            .proyecto
+            .escena()
+            .capas
+            .iter()
+            .find(|c| c.id == id && !c.bloqueada)
+        {
             let r = match lienzo {
                 Lienzo::Horizontal => c.horizontal,
                 Lienzo::Vertical => c.vertical,
@@ -1330,6 +1399,59 @@ impl Estudio {
         };
         self.cambio(cx);
     }
+}
+
+/// Calidades que se pueden elegir (pensadas para el i7 + Radeon 5300M).
+pub const CALIDADES: &[(&str, u32, u32, u32, u32)] = &[
+    (
+        "1080p · 30 fps · 6000 kbps (recomendada)",
+        1920,
+        1080,
+        30,
+        6000,
+    ),
+    ("1080p · 60 fps · 9000 kbps", 1920, 1080, 60, 9000),
+    ("720p · 30 fps · 4500 kbps", 1280, 720, 30, 4500),
+    ("720p · 60 fps · 6000 kbps", 1280, 720, 60, 6000),
+    (
+        "1440p · 30 fps · 12000 kbps (solo grabación)",
+        2560,
+        1440,
+        30,
+        12000,
+    ),
+];
+
+/// Mide CPU y memoria de esta app con `ps` en segundo plano (no toca el hilo de la interfaz).
+fn medir_uso() -> Arc<std::sync::Mutex<(f32, u64)>> {
+    let uso = Arc::new(std::sync::Mutex::new((0.0f32, 0u64)));
+    let u = uso.clone();
+    let pid = std::process::id().to_string();
+    std::thread::Builder::new()
+        .name("uso".into())
+        .spawn(move || loop {
+            if Arc::strong_count(&u) == 1 {
+                break;
+            }
+            if let Ok(o) = std::process::Command::new("ps")
+                .args(["-o", "%cpu=,rss=", "-p", &pid])
+                .output()
+            {
+                let t = String::from_utf8_lossy(&o.stdout);
+                let mut it = t.split_whitespace();
+                let cpu = it
+                    .next()
+                    .and_then(|x| x.replace(',', ".").parse::<f32>().ok())
+                    .unwrap_or(0.0);
+                let kb = it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+                if let Ok(mut g) = u.lock() {
+                    *g = (cpu, kb / 1024);
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        })
+        .ok();
+    uso
 }
 
 /// Arranca micrófono y audio del sistema en segundo plano (pueden tardar o pedir permiso).

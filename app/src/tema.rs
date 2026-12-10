@@ -17,23 +17,26 @@ pub struct Tema {
     pub ok: Rgba,
     pub aviso: Rgba,
     pub lienzo: Rgba,
+    /// Fondo de lo seleccionado (acento suave).
+    pub seleccion: Rgba,
 }
 
 pub fn de(t: TemaProyecto) -> Tema {
     match t {
         TemaProyecto::Oscuro => Tema {
-            fondo: rgb(0x0C0C10),
-            panel: rgb(0x121218),
-            panel2: rgb(0x1D1D26),
-            borde: rgb(0x23232D),
-            texto: rgb(0xECECF1),
-            tenue: rgb(0x8B8B99),
-            acento: rgb(0x7B6CF6),
+            fondo: rgb(0x0B0B0F),
+            panel: rgb(0x0D0D12),
+            panel2: rgb(0x1A1A22),
+            borde: rgb(0x1F1F28),
+            texto: rgb(0xEDEDF2),
+            tenue: rgb(0x8A8A98),
+            acento: rgb(0x7066F5),
             sobre_acento: rgb(0xFFFFFF),
             vivo: rgb(0xEF4444),
             ok: rgb(0x34C77B),
             aviso: rgb(0xE8A23A),
             lienzo: rgb(0x000000),
+            seleccion: rgb(0x24204A),
         },
         TemaProyecto::Crema => Tema {
             fondo: rgb(0xF3ECDF),
@@ -48,6 +51,7 @@ pub fn de(t: TemaProyecto) -> Tema {
             ok: rgb(0x3E9A65),
             aviso: rgb(0xC07A1E),
             lienzo: rgb(0x1C1915),
+            seleccion: rgb(0xEAD7BD),
         },
     }
 }

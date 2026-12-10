@@ -50,9 +50,10 @@ impl AtomicF32 {
 pub struct ControlAudio {
     pub vol_mic: AtomicF32,
     pub vol_sistema: AtomicF32,
-    pub pico_mic: AtomicF32,
-    pub pico_sistema: AtomicF32,
-    pub pico_master: AtomicF32,
+    /// Picos por canal [izquierdo, derecho], ya con el volumen aplicado.
+    pub pico_mic: [AtomicF32; 2],
+    pub pico_sistema: [AtomicF32; 2],
+    pub pico_master: [AtomicF32; 2],
     pub bloques: AtomicU64,
     pub subidas_desborde: AtomicU64,
     /// Bloques que no llegaron al encoder (Mac en reposo, desborde): se suman al tiempo para no desincronizar.
@@ -86,9 +87,9 @@ impl MotorAudio {
         let control = Arc::new(ControlAudio {
             vol_mic: AtomicF32::nuevo(1.0),
             vol_sistema: AtomicF32::nuevo(1.0),
-            pico_mic: AtomicF32::nuevo(0.0),
-            pico_sistema: AtomicF32::nuevo(0.0),
-            pico_master: AtomicF32::nuevo(0.0),
+            pico_mic: [AtomicF32::nuevo(0.0), AtomicF32::nuevo(0.0)],
+            pico_sistema: [AtomicF32::nuevo(0.0), AtomicF32::nuevo(0.0)],
+            pico_master: [AtomicF32::nuevo(0.0), AtomicF32::nuevo(0.0)],
             bloques: AtomicU64::new(0),
             subidas_desborde: AtomicU64::new(0),
             bloques_saltados: AtomicU64::new(0),
@@ -198,21 +199,23 @@ fn hilo_mezcla(
             let ps = audio::picos(&b_sis);
             let pt = audio::picos(&mezcla);
             let caida = 0.85;
-            control.pico_mic.poner(audio::caer(
-                control.pico_mic.leer(),
-                if hay_mic { pm[0].max(pm[1]) * gm } else { 0.0 },
-                caida,
-            ));
-            control.pico_sistema.poner(audio::caer(
-                control.pico_sistema.leer(),
-                if hay_sis { ps[0].max(ps[1]) * gs } else { 0.0 },
-                caida,
-            ));
-            control.pico_master.poner(audio::caer(
-                control.pico_master.leer(),
-                pt[0].max(pt[1]),
-                caida,
-            ));
+            for c in 0..2 {
+                control.pico_mic[c].poner(audio::caer(
+                    control.pico_mic[c].leer(),
+                    if hay_mic { pm[c] * gm } else { 0.0 },
+                    caida,
+                ));
+                control.pico_sistema[c].poner(audio::caer(
+                    control.pico_sistema[c].leer(),
+                    if hay_sis { ps[c] * gs } else { 0.0 },
+                    caida,
+                ));
+                control.pico_master[c].poner(audio::caer(
+                    control.pico_master[c].leer(),
+                    pt[c],
+                    caida,
+                ));
+            }
             // Siempre se entrega un bloque por periodo: así el encoder cuenta el tiempo exacto.
             match salida.write_chunk_uninit(MUESTRAS_BLOQUE) {
                 Ok(mut ch) => {

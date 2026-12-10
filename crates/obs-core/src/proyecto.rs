@@ -140,6 +140,9 @@ pub struct Capa {
     /// Posición en el lienzo vertical (9:16).
     pub vertical: Rect,
     pub visible: bool,
+    /// Bloqueada: no se puede mover con el ratón en la vista previa.
+    #[serde(default)]
+    pub bloqueada: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -278,6 +281,21 @@ impl Proyecto {
         id
     }
 
+    /// Copia la escena `idx` (con capas nuevas) y la deja activa.
+    pub fn duplicar_escena(&mut self, idx: usize) {
+        let Some(original) = self.escenas.get(idx).cloned() else {
+            return;
+        };
+        let mut copia = original;
+        copia.id = self.nuevo_id();
+        copia.nombre = format!("{} (copia)", copia.nombre);
+        for c in copia.capas.iter_mut() {
+            c.id = self.nuevo_id();
+        }
+        self.escenas.insert(idx + 1, copia);
+        self.escena_activa = idx + 1;
+    }
+
     pub fn quitar_escena(&mut self, idx: usize) {
         if self.escenas.len() > 1 && idx < self.escenas.len() {
             self.escenas.remove(idx);
@@ -303,6 +321,7 @@ impl Proyecto {
             horizontal,
             vertical,
             visible: true,
+            bloqueada: false,
         });
         id
     }
@@ -361,6 +380,32 @@ impl Proyecto {
         p.ajustes.ancho = p.ajustes.ancho.clamp(320, 3840) & !1;
         p.ajustes.alto = p.ajustes.alto.clamp(240, 2160) & !1;
         p
+    }
+}
+
+#[cfg(test)]
+mod tests_duplicar {
+    use super::*;
+
+    #[test]
+    fn duplicar_escena_da_ids_nuevos() {
+        let mut p = Proyecto::default();
+        let a = p.agregar_capa(
+            "x".into(),
+            Fuente::Imagen {
+                ruta: "a.png".into(),
+            },
+            Rect::COMPLETO,
+            Rect::COMPLETO,
+        );
+        p.duplicar_escena(0);
+        assert_eq!(p.escenas.len(), 2);
+        assert_eq!(p.escena_activa, 1);
+        assert_ne!(p.escena().capas[0].id, a);
+        assert_ne!(p.escena().id, p.escenas[0].id);
+        // Un proyecto viejo sin "bloqueada" sigue cargando.
+        let json = p.a_json().replace(",\"bloqueada\":false", "");
+        assert_eq!(Proyecto::de_json(&json).escenas.len(), 2);
     }
 }
 
