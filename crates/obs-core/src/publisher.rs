@@ -166,6 +166,12 @@ fn ejecutar(p: ParametrosDestino, rx: Receiver<Paquete>, stats: Arc<Estadisticas
         espera = (espera * 2).min(Duration::from_secs(30));
     }
     stats.poner(EstadoDestino::Detenido);
+    log::info!(
+        "[{}] detenido: {:.1} MB enviados, {} reconexiones",
+        p.nombre,
+        stats.bytes.load(Ordering::Relaxed) as f64 / 1e6,
+        stats.reconexiones.load(Ordering::Relaxed)
+    );
 }
 
 enum Fin {

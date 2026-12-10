@@ -96,6 +96,7 @@ pub struct Estudio {
     pub ultima_grabacion: Option<std::path::PathBuf>,
     pub permiso_pantalla: Permiso,
     frames_vistos: (u64, u64),
+    ultimo_minuto_log: u64,
 }
 
 impl Estudio {
@@ -161,6 +162,7 @@ impl Estudio {
             ultima_grabacion: None,
             permiso_pantalla,
             frames_vistos: (0, 0),
+            ultimo_minuto_log: 0,
         }
     }
 
@@ -232,6 +234,32 @@ impl Estudio {
             self.inicio_grabacion = None;
             self.avisar(format!("La grabación se detuvo: {e}"));
             redibujar = true;
+        }
+        // Cada minuto en vivo: una línea de estado en el log (para revisar transmisiones largas).
+        if let (Some(m), Some(inicio)) = (&self.motor, self.inicio_vivo) {
+            let minuto = inicio.elapsed().as_secs() / 60;
+            if minuto > self.ultimo_minuto_log {
+                self.ultimo_minuto_log = minuto;
+                let mut linea = format!(
+                    "En vivo {minuto} min — {} fps, {} frames perdidos",
+                    m.estado.fps_real.load(Ordering::Relaxed),
+                    m.estado.frames_perdidos.load(Ordering::Relaxed)
+                );
+                if let Ok(g) = m.destinos.lock() {
+                    for d in g.iter() {
+                        linea.push_str(&format!(
+                            "; {}: {} {:.0} MB, {} reconexiones",
+                            d.destino.nombre,
+                            d.stats.estado().texto(),
+                            d.stats.bytes.load(Ordering::Relaxed) as f64 / 1e6,
+                            d.stats.reconexiones.load(Ordering::Relaxed)
+                        ));
+                    }
+                }
+                log::info!("{linea}");
+            }
+        } else {
+            self.ultimo_minuto_log = 0;
         }
         if self.atender_pendientes(cx) {
             redibujar = true;
@@ -856,6 +884,7 @@ impl Estudio {
     pub fn alternar_transmision(&mut self, cx: &mut Context<Self>) {
         let Some(m) = self.motor.clone() else { return };
         if m.transmitiendo() {
+            log::info!("Transmisión detenida por el usuario");
             m.detener_transmision();
             self.inicio_vivo = None;
             self.avisar("Transmisión detenida");
