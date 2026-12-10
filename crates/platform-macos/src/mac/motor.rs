@@ -123,6 +123,9 @@ pub struct EstadoMotor {
     pub frames_perdidos: AtomicU64,
     pub frames: AtomicU64,
     pub hardware: AtomicBool,
+    /// Se llama con cada frame compuesto (la interfaz redibuja la vista previa solo entonces).
+    #[allow(clippy::type_complexity)]
+    pub aviso_frame: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 pub struct DestinoVivo {
@@ -688,6 +691,11 @@ fn hilo_compositor(
                     e.codificar(&pb, pts, dur);
                 }
                 preview_v.poner(pb);
+            }
+        }
+        if let Ok(g) = estado.aviso_frame.lock() {
+            if let Some(f) = g.as_ref() {
+                f();
             }
         }
         let fin = reloj.ahora_us();

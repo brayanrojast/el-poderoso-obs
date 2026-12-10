@@ -17,6 +17,7 @@ velopack = "=1.2.161"
 gpui = "=0.2.2"
 log = "0.4"
 simplelog = "0.12"
+futures = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Las mismas versiones que usa gpui, para entregarle el CVPixelBuffer del lienzo sin copiar.

@@ -99,7 +99,6 @@ pub struct Estudio {
     pub permiso_pantalla: Permiso,
     /// Uso de CPU (%) y memoria (MB) de la app, medido cada 2 s.
     pub uso: Arc<std::sync::Mutex<(f32, u64)>>,
-    frames_vistos: (u64, u64),
     ultimo_minuto_log: u64,
     tics: u32,
     pub vista_lienzos: Option<gpui::Entity<crate::vista::VistaLienzos>>,
@@ -140,10 +139,29 @@ impl Estudio {
         })
         .detach();
 
-        // Pulso de la interfaz: diálogos, preview, guardado y estado (~60 Hz).
+        // Vista previa: el compositor avisa con cada frame (30 por segundo); sin sondeos.
+        if let Some(m) = &motor {
+            let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
+            *m.estado.aviso_frame.lock().unwrap() = Some(Box::new(move || {
+                let _ = tx.unbounded_send(());
+            }));
+            cx.spawn(async move |this, cx| {
+                use futures::StreamExt;
+                while rx.next().await.is_some() {
+                    // Si se juntaron varios avisos, basta con redibujar una vez.
+                    while let Ok(Some(())) = rx.try_next() {}
+                    if this.update(cx, |v, cx| v.frame_nuevo(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+
+        // Pulso de la interfaz: diálogos, medidores, guardado y estado (10 Hz).
         cx.spawn(async move |this, cx| loop {
             cx.background_executor()
-                .timer(Duration::from_millis(16))
+                .timer(Duration::from_millis(100))
                 .await;
             if this.update(cx, |v, cx| v.pulso(cx)).is_err() {
                 break;
@@ -172,11 +190,17 @@ impl Estudio {
             ultima_grabacion: None,
             permiso_pantalla,
             uso: medir_uso(),
-            frames_vistos: (0, 0),
             ultimo_minuto_log: 0,
             tics: 0,
             vista_lienzos,
             vista_panel,
+        }
+    }
+
+    /// Llegó un frame compuesto: solo se redibujan los lienzos.
+    fn frame_nuevo(&mut self, cx: &mut Context<Self>) {
+        if let Some(l) = &self.vista_lienzos {
+            l.update(cx, |_, cx| cx.notify());
         }
     }
 
@@ -215,22 +239,9 @@ impl Estudio {
     fn pulso(&mut self, cx: &mut Context<Self>) {
         let mut redibujar = false;
         self.tics = self.tics.wrapping_add(1);
-        // Preview nueva.
-        if let Some(m) = &self.motor {
-            let f = (
-                m.preview_h.frames.load(Ordering::Relaxed),
-                m.preview_v.frames.load(Ordering::Relaxed),
-            );
-            if f != self.frames_vistos {
-                self.frames_vistos = f;
-                if let Some(l) = &self.vista_lienzos {
-                    l.update(cx, |_, cx| cx.notify());
-                }
-            }
-        }
         // Actualizador.
         // Actualizador: dos veces por segundo basta.
-        if self.tics.is_multiple_of(30) {
+        if self.tics.is_multiple_of(5) {
             let e = self.actualizador.estado();
             if format!("{e:?}") != format!("{:?}", self.estado_upd) {
                 self.estado_upd = e;
@@ -299,10 +310,8 @@ impl Estudio {
             self.refrescar(cx);
         } else {
             // Medidores de audio y relojes: solo el panel, ~10 veces por segundo.
-            if self.tics.is_multiple_of(6) {
-                if let Some(p) = &self.vista_panel {
-                    p.update(cx, |_, cx| cx.notify());
-                }
+            if let Some(p) = &self.vista_panel {
+                p.update(cx, |_, cx| cx.notify());
             }
         }
     }
@@ -1481,7 +1490,7 @@ fn medir_uso() -> Arc<std::sync::Mutex<(f32, u64)>> {
                     *g = (cpu, kb / 1024);
                 }
             }
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_secs(5));
         })
         .ok();
     uso

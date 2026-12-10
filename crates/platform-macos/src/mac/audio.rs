@@ -238,7 +238,7 @@ fn hilo_mezcla(
             hechos += 1;
             control.bloques.store(hechos, Ordering::Relaxed);
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -438,7 +438,7 @@ fn hilo_encoder(
     let mut paquetes: i64 = 0;
     while !control.detener.load(Ordering::Relaxed) {
         if entrada.slots() < MUESTRAS_BLOQUE {
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(10));
             continue;
         }
         if let Ok(ch) = entrada.read_chunk(MUESTRAS_BLOQUE) {
