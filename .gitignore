@@ -3,3 +3,6 @@
 /dist
 *.p12
 .DS_Store
+
+# Notas privadas de trabajo
+CLAUDE.md
