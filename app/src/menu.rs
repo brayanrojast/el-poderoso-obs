@@ -30,6 +30,7 @@ actions!(
         AgregarCintillo,
         AgregarTemporizador,
         AgregarTeams,
+        AgregarCuenta,
         AlternarTemporizador,
         Proyector,
         PaginaAnterior,
@@ -106,6 +107,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
     en_estudio!(AgregarCintillo, |e, cx| e.agregar_tipo(9, cx));
     en_estudio!(AgregarTemporizador, |e, cx| e.agregar_tipo(10, cx));
     en_estudio!(AgregarTeams, |e, cx| e.agregar_tipo(11, cx));
+    en_estudio!(AgregarCuenta, |e, cx| e.agregar_tipo(12, cx));
     en_estudio!(Proyector, |e, cx| e.alternar_proyector(cx));
     en_estudio!(AlternarTemporizador, |e, cx| e.alternar_temporizador(cx));
     en_estudio!(PaginaSiguiente, |e, cx| e.pagina(1, cx));
@@ -217,6 +219,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
                 MenuItem::action("Zócalo (nombre y cargo)…", AgregarZocalo),
                 MenuItem::action("Cintillo de noticias…", AgregarCintillo),
                 MenuItem::action("Temporizador de debate…", AgregarTemporizador),
+                MenuItem::action("Pantalla de espera (cuenta regresiva)…", AgregarCuenta),
                 MenuItem::separator(),
                 MenuItem::action("Otra fuente…", AgregarFuente),
             ],

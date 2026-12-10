@@ -132,6 +132,16 @@ pub enum Fuente {
         segundos: u32,
         color: u32,
     },
+    /// Pantalla de espera: «Empezamos en 4:59» a pantalla completa. `id` es su reloj en el motor;
+    /// al llegar a cero pasa sola a la escena `despues` (si existe).
+    Cuenta {
+        id: u64,
+        titulo: String,
+        segundos: u32,
+        color: u32,
+        #[serde(default)]
+        despues: Option<u64>,
+    },
     /// Página web (alertas, chat). La URL puede llevar un token privado: no escribirla en logs.
     Navegador {
         url: String,
@@ -156,6 +166,7 @@ impl Fuente {
             Fuente::Zocalo { .. } => "▁",
             Fuente::Cintillo { .. } => "»",
             Fuente::Temporizador { .. } => "◷",
+            Fuente::Cuenta { .. } => "⏱",
         }
     }
 
@@ -171,6 +182,7 @@ impl Fuente {
             Fuente::Zocalo { .. } => "Zócalo",
             Fuente::Cintillo { .. } => "Cintillo",
             Fuente::Temporizador { .. } => "Temporizador",
+            Fuente::Cuenta { .. } => "Cuenta regresiva",
         }
     }
 }
@@ -465,6 +477,57 @@ impl Proyecto {
         id
     }
 
+    /// Crea la escena «Empezamos pronto» con la cuenta regresiva a pantalla completa y la activa.
+    /// Devuelve su índice.
+    pub fn crear_pantalla_espera(&mut self, fuente: Fuente) -> usize {
+        let id = self.nuevo_id();
+        let id_capa = self.nuevo_id();
+        let todo = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        };
+        self.escenas.push(Escena {
+            id,
+            nombre: "Empezamos pronto".into(),
+            capas: vec![Capa {
+                id: id_capa,
+                nombre: "Cuenta regresiva".into(),
+                fuente,
+                horizontal: todo,
+                vertical: todo,
+                visible: true,
+                bloqueada: false,
+                filtros: Filtros::default(),
+            }],
+            pausa: false,
+        });
+        self.escena_activa = self.escenas.len() - 1;
+        self.escena_activa
+    }
+
+    /// Cuenta regresiva visible en la escena activa: (id del reloj, segundos, escena siguiente).
+    pub fn cuenta_activa(&self) -> Option<(u64, u32, Option<usize>)> {
+        self.escena()
+            .capas
+            .iter()
+            .filter(|c| c.visible)
+            .find_map(|c| match &c.fuente {
+                Fuente::Cuenta {
+                    id,
+                    segundos,
+                    despues,
+                    ..
+                } => Some((
+                    *id,
+                    *segundos,
+                    despues.and_then(|d| self.escenas.iter().position(|e| e.id == d)),
+                )),
+                _ => None,
+            })
+    }
+
     /// Índice de la escena «Ya vuelvo»; la crea (con un texto centrado) si no existe.
     pub fn escena_pausa(&mut self) -> usize {
         if let Some(i) = self.escenas.iter().position(|e| e.pausa) {
@@ -598,6 +661,25 @@ impl Proyecto {
 #[cfg(test)]
 mod tests_nuevos {
     use super::*;
+
+    #[test]
+    fn pantalla_de_espera() {
+        let mut p = Proyecto::default();
+        let principal = p.escenas[0].id;
+        let i = p.crear_pantalla_espera(Fuente::Cuenta {
+            id: 7,
+            titulo: "Empezamos en".into(),
+            segundos: 300,
+            color: 0xC8102E,
+            despues: Some(principal),
+        });
+        assert_eq!(p.escena_activa, i);
+        assert_eq!(p.cuenta_activa(), Some((7, 300, Some(0))));
+        let q = Proyecto::de_json(&p.a_json());
+        assert_eq!(q.cuenta_activa(), Some((7, 300, Some(0))));
+        p.escena_activa = 0;
+        assert_eq!(p.cuenta_activa(), None);
+    }
 
     #[test]
     fn chat_guardado_toma_el_estilo_actual() {

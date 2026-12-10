@@ -317,6 +317,7 @@ fn icono_fuente(f: &Fuente) -> &'static str {
         Fuente::Zocalo { .. } => "id-card",
         Fuente::Cintillo { .. } => "newspaper",
         Fuente::Temporizador { .. } => "timer",
+        Fuente::Cuenta { .. } => "timer",
     }
 }
 
@@ -600,6 +601,7 @@ impl Estudio {
                                 (8, "id-card", "Zócalo", "Nombre y cargo del invitado"),
                                 (9, "newspaper", "Cintillo", "Titulares que pasan abajo"),
                                 (10, "timer", "Temporizador", "Tiempo de cada candidato"),
+                                (12, "timer", "Pantalla de espera", "«Empezamos en 5:00»"),
                             ],
                         ),
                         (
@@ -1890,6 +1892,7 @@ impl Estudio {
             Some(Fuente::Zocalo { .. }) => Some(ui::Grafico::Zocalo),
             Some(Fuente::Cintillo { .. }) => Some(ui::Grafico::Cintillo),
             Some(Fuente::Temporizador { .. }) => Some(ui::Grafico::Temporizador),
+            Some(Fuente::Cuenta { .. }) => Some(ui::Grafico::Cuenta),
             _ => None,
         };
         let atenuar = |b: Stateful<Div>| b.when(sel.is_none(), |d| d.opacity(0.35));

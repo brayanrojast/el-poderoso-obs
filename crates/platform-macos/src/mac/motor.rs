@@ -43,6 +43,7 @@ pub enum ClaveFuente {
     Zocalo(String, String, u32),
     Cintillo(String, String, u32, u32),
     Temporizador(u64, String, u32, u32),
+    Cuenta(u64, String, u32, u32),
 }
 
 /// URL que no se muestra completa en los logs (lleva tokens de alertas o chat).
@@ -97,6 +98,13 @@ impl ClaveFuente {
                 segundos,
                 color,
             } => ClaveFuente::Temporizador(*id, etiqueta.clone(), *segundos, *color),
+            Fuente::Cuenta {
+                id,
+                titulo,
+                segundos,
+                color,
+                ..
+            } => ClaveFuente::Cuenta(*id, titulo.clone(), *segundos, *color),
         }
     }
 }
@@ -116,6 +124,8 @@ enum Viva {
         u32,
         Mutex<Option<(String, Arc<ImagenCpu>)>>,
     ),
+    /// Pantalla de espera a pantalla completa.
+    Cuenta(CuentaViva),
     /// GIF animado: cuadros con su duración, y cuándo empezó.
     Animada(Vec<(Arc<ImagenCpu>, f32)>, f32, std::time::Instant),
 }
@@ -168,6 +178,16 @@ impl Cintillo {
             parte(&self.insignia, [r[0], r[1], r[2] * fi, r[3]], completo),
         ]
     }
+}
+
+struct CuentaViva {
+    id: u64,
+    titulo: String,
+    segundos: u32,
+    color: u32,
+    fondo: Arc<ImagenCpu>,
+    /// Último texto dibujado (se redibuja una vez por segundo).
+    texto: Mutex<Option<(String, Arc<ImagenCpu>)>>,
 }
 
 /// Estado de un temporizador de debate.
@@ -242,6 +262,58 @@ struct Fuentes {
 }
 
 impl Fuentes {
+    /// Milisegundos que le quedan a un reloj (o su duración si nunca arrancó).
+    fn ms_reloj(&self, id: u64, segundos: u32) -> i64 {
+        self.relojes
+            .get(&id)
+            .filter(|r| r.duracion_ms == segundos as i64 * 1000)
+            .map(|r| r.restante())
+            .unwrap_or(segundos as i64 * 1000)
+    }
+
+    fn texto_cuenta(&self, c: &CuentaViva) -> Option<Arc<ImagenCpu>> {
+        let ms = self.ms_reloj(c.id, c.segundos);
+        let clave = graficos::formato_tiempo(ms.max(0));
+        let mut g = c.texto.lock().ok()?;
+        if g.as_ref().map(|x| x.0 != clave).unwrap_or(true) {
+            let img = graficos::cuenta(&c.titulo, ms, c.color).ok()?;
+            *g = Some((clave, Arc::new(img)));
+        }
+        g.as_ref().map(|x| x.1.clone())
+    }
+
+    /// Fondo a pantalla completa y el texto centrado, dentro de `r`.
+    fn partes_cuenta(
+        &self,
+        c: &CuentaViva,
+        r: [f32; 4],
+        opacidad: f32,
+        aspecto_lienzo: f32,
+    ) -> Vec<CapaDibujo> {
+        let parte = |img: Arc<ImagenCpu>, rect: [f32; 4]| CapaDibujo {
+            origen: OrigenCapa::Imagen(img),
+            rect,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            opacidad,
+            croma: ParamCroma::default(),
+        };
+        let mut v = vec![parte(c.fondo.clone(), r)];
+        if let Some(t) = self.texto_cuenta(c) {
+            let a = t.ancho as f32 / t.alto.max(1) as f32;
+            let mut w = r[2] * 0.62;
+            let mut h = w * aspecto_lienzo / a;
+            if h > r[3] * 0.8 {
+                h = r[3] * 0.8;
+                w = h * a / aspecto_lienzo;
+            }
+            v.push(parte(
+                t,
+                [r[0] + (r[2] - w) / 2.0, r[1] + (r[3] - h) / 2.0, w, h],
+            ));
+        }
+        v
+    }
+
     fn origen(&self, c: &ClaveFuente, pagina: u32) -> Option<OrigenCapa> {
         match self.vivas.get(c)? {
             Viva::Presentacion(p) => p.imagen(pagina as usize).map(OrigenCapa::Imagen),
@@ -251,13 +323,9 @@ impl Fuentes {
             Viva::Imagen(i) => Some(OrigenCapa::Imagen(i.clone())),
             Viva::Navegador(n) => n.imagen().map(OrigenCapa::Imagen),
             Viva::Cintillo(c) => Some(OrigenCapa::Imagen(c.tira.clone())),
+            Viva::Cuenta(c) => self.texto_cuenta(c).map(OrigenCapa::Imagen),
             Viva::Temporizador(id, etiqueta, segundos, color, cache) => {
-                let ms = self
-                    .relojes
-                    .get(id)
-                    .filter(|r| r.duracion_ms == *segundos as i64 * 1000)
-                    .map(|r| r.restante())
-                    .unwrap_or(*segundos as i64 * 1000);
+                let ms = self.ms_reloj(*id, *segundos);
                 let clave = format!("{}{}", graficos::formato_tiempo(ms), ms <= 10_000);
                 let mut g = cache.lock().ok()?;
                 if g.as_ref().map(|c| c.0 != clave).unwrap_or(true) {
@@ -280,6 +348,7 @@ impl Fuentes {
                 .first()
                 .map(|(i, _)| i.ancho as f32 / i.alto.max(1) as f32),
             Viva::Cintillo(_) => Some(graficos::ANCHO_CINTILLO / graficos::ALTO_CINTILLO),
+            Viva::Cuenta(_) => Some(16.0 / 9.0),
             Viva::Temporizador(_, _, _, _, cache) => cache
                 .lock()
                 .ok()?
@@ -913,6 +982,14 @@ fn hilo_fuentes(
                         )
                     })
                 }
+                ClaveFuente::Cuenta(id, titulo, segundos, color) => Ok(Viva::Cuenta(CuentaViva {
+                    id: *id,
+                    titulo: titulo.clone(),
+                    segundos: *segundos,
+                    color: *color,
+                    fondo: Arc::new(graficos::fondo_cuenta(*color)),
+                    texto: Mutex::new(None),
+                })),
                 ClaveFuente::Texto {
                     texto,
                     tamano,
@@ -1060,6 +1137,10 @@ fn hilo_compositor(
                         let a = graficos::ANCHO_CINTILLO / graficos::ALTO_CINTILLO;
                         let r = r.ajustar(a, aspecto_lienzo);
                         return c.partes([r.x, r.y, r.w, r.h], *op);
+                    }
+                    if let Some(Viva::Cuenta(c)) = g.vivas.get(k) {
+                        let r = r.ajustar(16.0 / 9.0, aspecto_lienzo);
+                        return g.partes_cuenta(c, [r.x, r.y, r.w, r.h], *op, aspecto_lienzo);
                     }
                     let Some(origen) = g.origen(k, *pagina) else {
                         return vec![];

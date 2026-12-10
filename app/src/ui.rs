@@ -48,6 +48,8 @@ pub enum Grafico {
     Zocalo,
     Cintillo,
     Temporizador,
+    /// Pantalla de espera con cuenta regresiva.
+    Cuenta,
 }
 
 /// Colores de partido/canal sugeridos para los gráficos (nombre, 0xRRGGBB).
@@ -156,6 +158,8 @@ pub struct Estudio {
     pub historial: Historial,
     /// Escena activa antes de pasar a «Ya vuelvo».
     escena_antes_pausa: Option<usize>,
+    /// Escena activa en el último pulso (para arrancar la cuenta regresiva al entrar).
+    escena_vista: Option<u64>,
     /// Archivo de marcadores de la grabación o transmisión en curso, y cuántos van.
     marcadores: Option<(std::path::PathBuf, u32)>,
     /// kbps enviados por destino, un valor por segundo.
@@ -273,6 +277,7 @@ impl Estudio {
                 h
             },
             escena_antes_pausa: None,
+            escena_vista: None,
             marcadores: None,
             velocidad: HashMap::new(),
             bytes_previos: HashMap::new(),
@@ -439,6 +444,9 @@ impl Estudio {
             self.ultimo_minuto_log = 0;
         }
         if self.atender_pendientes(cx) {
+            redibujar = true;
+        }
+        if self.revisar_cuenta(cx) {
             redibujar = true;
         }
         // Temporizadores corriendo: actualizar sus controles.
@@ -839,6 +847,7 @@ impl Estudio {
             8 => self.pedir_grafico(Grafico::Zocalo, None),
             9 => self.pedir_grafico(Grafico::Cintillo, None),
             10 => self.pedir_grafico(Grafico::Temporizador, None),
+            12 => self.pedir_grafico(Grafico::Cuenta, None),
             11 => self.pedir_teams(),
             _ => {}
         }
@@ -1374,6 +1383,37 @@ impl Estudio {
                     ],
                 )
             }
+            Grafico::Cuenta => {
+                let (ti, s, col, d) = match fuente {
+                    Some(Fuente::Cuenta {
+                        titulo,
+                        segundos,
+                        color,
+                        despues,
+                        ..
+                    }) => (titulo, segundos, color, despues),
+                    _ => (
+                        "Empezamos en".into(),
+                        300,
+                        0xC8102E,
+                        Some(self.proyecto.escena().id),
+                    ),
+                };
+                let sig = d
+                    .and_then(|d| self.proyecto.escenas.iter().find(|e| e.id == d))
+                    .map(|e| e.nombre.clone())
+                    .unwrap_or_default();
+                (
+                    "Pantalla de espera",
+                    format!("Crea la escena «Empezamos pronto» con una cuenta regresiva a pantalla completa. La cuenta arranca sola al entrar a esa escena y, al llegar a cero, pasa a la escena que indiques. Colores: {colores}."),
+                    vec![
+                        Campo::texto("Título", &ti, "Empezamos en"),
+                        Campo::texto("Tiempo (minutos o m:ss)", &format!("{}:{:02}", s / 60, s % 60), "5:00"),
+                        Campo::texto("Color (#RRGGBB)", &hex(col), "#C8102E"),
+                        Campo::texto("Al terminar, pasar a la escena (vacía = quedarse)", &sig, "Escena 1"),
+                    ],
+                )
+            }
         };
         let rx = dialogos::pedir(
             titulo,
@@ -1391,8 +1431,13 @@ impl Estudio {
         v: &[String],
         cx: &mut Context<Self>,
     ) {
+        if g == Grafico::Cuenta {
+            self.aplicar_cuenta(id, v, cx);
+            return;
+        }
         let color = |i: usize, defecto: u32| parse_color(&v[i]).map(|c| c >> 8).unwrap_or(defecto);
         let (nombre, fuente, h, vert) = match g {
+            Grafico::Cuenta => return,
             Grafico::Zocalo => (
                 format!("Zócalo: {}", resumen(&v[0])),
                 Fuente::Zocalo {
@@ -1443,12 +1488,7 @@ impl Estudio {
                         Fuente::Temporizador { id, .. } => Some(*id),
                         _ => None,
                     })
-                    .unwrap_or_else(|| {
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_nanos() as u64)
-                            .unwrap_or(1)
-                    });
+                    .unwrap_or_else(id_reloj_nuevo);
                 let etiqueta = v[0].trim().to_string();
                 (
                     if etiqueta.is_empty() {
@@ -1489,6 +1529,82 @@ impl Estudio {
         }
     }
 
+    fn aplicar_cuenta(&mut self, id: Option<u64>, v: &[String], cx: &mut Context<Self>) {
+        let segundos = leer_tiempo(&v[1]).unwrap_or(300).clamp(5, 99 * 60);
+        let color = parse_color(&v[2]).map(|c| c >> 8).unwrap_or(0xC8102E);
+        let buscada = v[3].trim().to_lowercase();
+        let despues = self
+            .proyecto
+            .escenas
+            .iter()
+            .find(|e| !buscada.is_empty() && e.nombre.trim().to_lowercase() == buscada)
+            .map(|e| e.id);
+        if !buscada.is_empty() && despues.is_none() {
+            self.avisar(format!(
+                "No encontré la escena «{}»: al terminar la cuenta te quedas en la pantalla de espera",
+                v[3].trim()
+            ));
+        }
+        let id_reloj = id
+            .and_then(|i| self.proyecto.escena().capas.iter().find(|c| c.id == i))
+            .and_then(|c| match &c.fuente {
+                Fuente::Cuenta { id, .. } => Some(*id),
+                _ => None,
+            })
+            .unwrap_or_else(id_reloj_nuevo);
+        let titulo = v[0].trim().to_string();
+        let fuente = Fuente::Cuenta {
+            id: id_reloj,
+            titulo,
+            segundos,
+            color,
+            despues,
+        };
+        match id {
+            Some(i) => {
+                if let Some(c) = self.proyecto.capa_mut(i) {
+                    c.fuente = fuente;
+                }
+            }
+            None => {
+                self.proyecto.crear_pantalla_espera(fuente);
+                self.seleccion = None;
+                log::info!("Pantalla de espera creada ({segundos} s)");
+            }
+        }
+        self.cambio(cx);
+    }
+
+    /// Arranca la cuenta regresiva al entrar a su escena y, al llegar a cero, pasa a la siguiente.
+    /// Devuelve si hay que redibujar.
+    fn revisar_cuenta(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(m) = self.motor.clone() else {
+            return false;
+        };
+        let actual = self.proyecto.escena().id;
+        let cuenta = self.proyecto.cuenta_activa();
+        if self.escena_vista != Some(actual) {
+            // Al abrir la app no arranca sola: solo al cambiar de escena.
+            let al_abrir = self.escena_vista.is_none();
+            self.escena_vista = Some(actual);
+            if let (false, Some((id, s, _))) = (al_abrir, cuenta) {
+                m.temporizador(id, s, AccionReloj::Reiniciar);
+                m.temporizador(id, s, AccionReloj::Alternar);
+                return true;
+            }
+        }
+        if let Some((id, s, Some(sig))) = cuenta {
+            let (ms, corre) = m.estado_temporizador(id, s);
+            if corre && ms <= 0 && sig != self.proyecto.escena_activa {
+                m.temporizador(id, s, AccionReloj::Reiniciar);
+                log::info!("Cuenta regresiva terminada: cambio de escena");
+                self.ir_a_escena(sig, cx);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Temporizadores de la escena: (id de capa, id del reloj, segundos, etiqueta, corriendo, ms restantes).
     pub fn temporizadores(&self) -> Vec<(u64, u64, u32, String, bool, i64)> {
         let Some(m) = &self.motor else {
@@ -1507,6 +1623,15 @@ impl Estudio {
                 } => {
                     let (ms, corre) = m.estado_temporizador(*id, *segundos);
                     Some((c.id, *id, *segundos, etiqueta.clone(), corre, ms))
+                }
+                Fuente::Cuenta {
+                    id,
+                    titulo,
+                    segundos,
+                    ..
+                } => {
+                    let (ms, corre) = m.estado_temporizador(*id, *segundos);
+                    Some((c.id, *id, *segundos, titulo.clone(), corre, ms.max(0)))
                 }
                 _ => None,
             })
@@ -2655,6 +2780,14 @@ fn convertir_a_pdf(entrada: &std::path::Path) -> Result<std::path::PathBuf, Stri
         log::warn!("Conversión a PDF: {}", errores.join(" | "));
         Err("No se pudo convertir. Exporta la presentación como PDF y agrégala de nuevo".into())
     }
+}
+
+/// Id para el reloj de un temporizador o de una cuenta regresiva.
+fn id_reloj_nuevo() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1)
 }
 
 /// "2", "2:30" o "90s" → segundos.

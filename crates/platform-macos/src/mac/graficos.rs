@@ -253,6 +253,55 @@ pub fn temporizador(etiqueta: &str, ms: i64, rgb: u32) -> Result<ImagenCpu, Stri
     Ok(hoja.fin())
 }
 
+/// Fondo de la pantalla de espera: degradado vertical del color del canal hacia casi negro.
+/// Es chico: la GPU lo estira a pantalla completa y queda suave.
+pub fn fondo_cuenta(rgb: u32) -> ImagenCpu {
+    let (w, h) = (16usize, 64usize);
+    let canal = |s: u32| ((rgb >> s) & 0xFF) as f32;
+    let mut bgra = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        // Arriba 45 % del color, abajo 8 %.
+        let f = 0.45 - 0.37 * (y as f32 / (h - 1) as f32);
+        let px = |s: u32| (canal(s) * f + 10.0 * (1.0 - f)).round().min(255.0) as u8;
+        for _ in 0..w {
+            bgra.extend_from_slice(&[px(0), px(8), px(16), 0xFF]);
+        }
+    }
+    ImagenCpu {
+        ancho: w,
+        alto: h,
+        bgra,
+    }
+}
+
+/// Texto de la pantalla de espera: título arriba, una raya del color y el tiempo grande.
+pub fn cuenta(titulo: &str, ms: i64, rgb: u32) -> Result<ImagenCpu, String> {
+    let ms = ms.max(0);
+    let t = linea(&titulo.to_uppercase(), true, 84.0, BLANCO).ok_or("texto inválido")?;
+    let tiempo = linea(&formato_tiempo(ms), true, 300.0, BLANCO).ok_or("texto inválido")?;
+    // Ancho fijo para que no cambie de tamaño con cada segundo.
+    let molde = linea("88:88", true, 300.0, BLANCO).ok_or("texto inválido")?;
+    let w = t.ancho.max(molde.ancho) + 120.0;
+    let (h_t, raya, h_n) = (120.0, 10.0, 330.0);
+    let h = h_t + 40.0 + raya + h_n;
+    let mut hoja = Hoja::nueva(w.ceil() as usize, h as usize);
+    hoja.con(|ctx, alto| {
+        escribir(ctx, alto, &t, (w - t.ancho) / 2.0, 0.0, h_t);
+        caja(
+            ctx,
+            alto,
+            (w - 220.0) / 2.0,
+            h_t + 20.0,
+            220.0,
+            raya,
+            opaco(rgb),
+        );
+        let y = h_t + 40.0 + raya;
+        escribir(ctx, alto, &tiempo, (w - tiempo.ancho) / 2.0, y, h_n);
+    });
+    Ok(hoja.fin())
+}
+
 #[cfg(test)]
 mod tests {
     use super::formato_tiempo;
