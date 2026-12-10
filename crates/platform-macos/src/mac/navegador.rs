@@ -25,6 +25,9 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+/// Identificación de Safari 18 en macOS (la que esperan YouTube y Twitch).
+const AGENTE: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
+
 /// Fotos por segundo de la página.
 const FPS: f64 = 10.0;
 
@@ -246,6 +249,10 @@ fn crear(
     }
     let web =
         unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), marco, &config) };
+    // WKWebView no dice que es Safari y YouTube responde «Oh no! … older version of your browser».
+    unsafe {
+        web.setCustomUserAgent(Some(&NSString::from_str(AGENTE)));
+    }
     // Fondo transparente (las páginas de alertas lo esperan).
     unsafe {
         let no = NSNumber::new_bool(false);
