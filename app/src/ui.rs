@@ -1606,7 +1606,7 @@ impl Estudio {
     pub fn pedir_chat(&mut self) {
         let rx = dialogos::pedir(
             "Agregar chat",
-            "Pega el link de tu directo de YouTube (o de YouTube Studio) o el de tu canal de Twitch. El chat aparece con fondo transparente y letra grande.",
+            "Pega el link de tu directo de YouTube (o de YouTube Studio) o el de tu canal de Twitch. El chat aparece como la ventana de chat, con su fondo oscuro.",
             vec![Campo::texto("Link del directo o canal", "", "https://www.youtube.com/watch?v=…")],
             "Agregar",
         );

@@ -1,5 +1,6 @@
 //! Chat de YouTube y Twitch como capa: a partir del link del directo arma la página del chat
-//! emergente y el CSS que la deja transparente, con letra grande y legible sobre el video.
+//! emergente, tal cual se ve la ventana (fondo oscuro, fotos, encabezado), sin la caja de escribir
+//! y con letra un poco más grande para que se lea en el directo.
 
 /// Plataforma de chat reconocida en lo que pegó el usuario.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,39 +96,16 @@ impl Chat {
 }
 
 const CSS_YOUTUBE: &str = r#"
-html, body, yt-live-chat-app, yt-live-chat-renderer, yt-live-chat-item-list-renderer,
-#item-scroller, #item-offset, #items, #contents, #chat, #chat-messages {
-  background: transparent !important; overflow: hidden !important;
+#input-panel, yt-live-chat-message-input-renderer { display: none !important; }
+yt-live-chat-text-message-renderer #message, yt-live-chat-text-message-renderer #author-name {
+  font-size: 18px !important; line-height: 1.4 !important;
 }
-yt-live-chat-header-renderer, #input-panel, yt-live-chat-message-input-renderer,
-#ticker, yt-live-chat-ticker-renderer, #panel-pages, #show-more,
-yt-live-chat-banner-manager, #author-photo, yt-live-chat-viewer-engagement-message-renderer {
-  display: none !important;
-}
-yt-live-chat-text-message-renderer, yt-live-chat-paid-message-renderer {
-  font-size: 22px !important; padding: 6px 10px !important;
-}
-#message, #author-name {
-  color: #fff !important; font-size: 22px !important; line-height: 1.35 !important;
-  text-shadow: 0 2px 4px #000, 0 0 2px #000 !important;
-}
-#author-name { font-weight: 800 !important; color: #ffd84a !important; }
+#author-photo, #author-photo img { width: 28px !important; height: 28px !important; }
 "#;
 
 const CSS_TWITCH: &str = r#"
-html, body, .tw-root--theme-dark, .tw-root--theme-light, .chat-shell, .chat-room,
-.stream-chat, .chat-list, .chat-list--default, .chat-scrollable-area__message-container,
-[data-a-target="chat-scroller"], .simplebar-scroll-content, .scrollable-area {
-  background: transparent !important;
-}
-.stream-chat-header, .chat-input, .chat-input__textarea, .chat-input-tray__open,
-.community-highlight-stack__card, .chat-room__content > div:last-child,
-.chat-paused-footer, .chat-line__message-highlight { display: none !important; }
-.chat-line__message, .chat-line__message * {
-  font-size: 22px !important; line-height: 1.35 !important; color: #fff !important;
-  text-shadow: 0 2px 4px #000, 0 0 2px #000 !important;
-}
-.chat-author__display-name { font-weight: 800 !important; }
+.chat-input, .chat-input-tray__open, .chat-paused-footer { display: none !important; }
+.chat-line__message, .chat-line__message * { font-size: 18px !important; line-height: 1.4 !important; }
 "#;
 
 #[cfg(test)]

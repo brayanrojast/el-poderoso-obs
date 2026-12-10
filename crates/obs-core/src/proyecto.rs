@@ -583,6 +583,14 @@ impl Proyecto {
         p.ajustes.ancho = p.ajustes.ancho.clamp(320, 3840) & !1;
         p.ajustes.alto = p.ajustes.alto.clamp(240, 2160) & !1;
         p.ajustes.transicion_ms = p.ajustes.transicion_ms.min(3000);
+        // Los chats guardados toman siempre el estilo actual del chat.
+        for capa in p.escenas.iter_mut().flat_map(|e| e.capas.iter_mut()) {
+            if let Fuente::Navegador { url, css, .. } = &mut capa.fuente {
+                if let Some(chat) = crate::chat::reconocer(url).filter(|c| c.url() == *url) {
+                    *css = chat.css().to_string();
+                }
+            }
+        }
         p
     }
 }
@@ -590,6 +598,26 @@ impl Proyecto {
 #[cfg(test)]
 mod tests_nuevos {
     use super::*;
+
+    #[test]
+    fn chat_guardado_toma_el_estilo_actual() {
+        let chat = crate::chat::reconocer("https://youtu.be/dQw4w9WgXcQ").unwrap();
+        let mut p = Proyecto::default();
+        let i = p.escena_pausa();
+        let mut c = p.escenas[i].capas[0].clone();
+        c.fuente = Fuente::Navegador {
+            url: chat.url(),
+            ancho: 420,
+            alto: 720,
+            css: "viejo".into(),
+        };
+        p.escenas[0].capas = vec![c];
+        let q = Proyecto::de_json(&p.a_json());
+        match &q.escenas[0].capas[0].fuente {
+            Fuente::Navegador { css, .. } => assert_eq!(css, chat.css()),
+            _ => panic!(),
+        }
+    }
 
     #[test]
     fn filtros_uv_espejo_y_recorte() {
