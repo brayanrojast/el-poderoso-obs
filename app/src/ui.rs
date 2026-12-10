@@ -1548,32 +1548,44 @@ impl Estudio {
                 return;
             }
         }
-        let yo = cx.entity().downgrade();
-        let bounds = gpui::Bounds::centered(None, gpui::size(gpui::px(960.), gpui::px(540.)), cx);
-        let r = cx.open_window(
-            gpui::WindowOptions {
-                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(format!("{} – Proyector", obs_core::NOMBRE_APP).into()),
-                    appears_transparent: false,
-                    traffic_light_position: None,
-                }),
-                ..Default::default()
-            },
-            move |_, cx| cx.new(|_| crate::vista::VistaProyector(yo)),
-        );
-        match r {
-            Ok(h) => {
-                self.proyector = Some(h);
-                self.avisar("Proyector abierto. En Teams: Compartir → Ventana → «Proyector», con «Incluir el sonido de la computadora»");
-                log::info!("Proyector abierto");
-            }
-            Err(e) => {
-                log::warn!("Proyector: {e}");
-                self.avisar("No se pudo abrir el proyector");
-            }
-        }
-        self.refrescar(cx);
+        let Some(ranura) = self.motor.as_ref().map(|m| m.preview_h.clone()) else {
+            return;
+        };
+        // Abrir fuera de esta actualización: la ventana nueva se dibuja al abrirse.
+        cx.spawn(async move |this, cx| {
+            let r = cx.update(|cx| {
+                let bounds =
+                    gpui::Bounds::centered(None, gpui::size(gpui::px(960.), gpui::px(540.)), cx);
+                cx.open_window(
+                    gpui::WindowOptions {
+                        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                        titlebar: Some(gpui::TitlebarOptions {
+                            title: Some(format!("{} – Proyector", obs_core::NOMBRE_APP).into()),
+                            appears_transparent: false,
+                            traffic_light_position: None,
+                        }),
+                        ..Default::default()
+                    },
+                    move |_, cx| cx.new(|_| crate::vista::VistaProyector(ranura)),
+                )
+            });
+            let _ = this.update(cx, |v, cx| {
+                match r {
+                    Ok(Ok(h)) => {
+                        v.proyector = Some(h);
+                        v.avisar("Proyector abierto. En Teams: Compartir → Ventana → «Proyector», con «Incluir el sonido de la computadora»");
+                        log::info!("Proyector abierto");
+                    }
+                    Ok(Err(e)) => {
+                        log::warn!("Proyector: {e}");
+                        v.avisar("No se pudo abrir el proyector");
+                    }
+                    Err(_) => {}
+                }
+                v.refrescar(cx);
+            });
+        })
+        .detach();
     }
 
     /// Invitado de una reunión de Microsoft Teams: captura la ventana de la reunión.

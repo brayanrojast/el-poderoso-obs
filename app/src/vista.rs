@@ -38,14 +38,12 @@ impl Oyente {
 pub struct VistaLienzos(pub WeakEntity<Estudio>);
 
 /// Ventana Proyector: solo la salida horizontal sobre negro, sin controles.
-pub struct VistaProyector(pub WeakEntity<Estudio>);
+/// Guarda directo la ranura del video: no lee el estudio (que puede estar actualizándose).
+pub struct VistaProyector(pub std::sync::Arc<platform_macos::Ranura>);
 
 impl Render for VistaProyector {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = self
-            .0
-            .upgrade()
-            .and_then(|e| e.read(cx).motor.as_ref().and_then(|m| m.preview_h.tomar()));
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let frame = self.0.tomar();
         div()
             .size_full()
             .bg(rgb(0x000000))
