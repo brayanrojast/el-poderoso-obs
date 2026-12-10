@@ -1996,7 +1996,7 @@ impl Estudio {
                         .child(pregunta),
                 );
             for (i, (nombre, v)) in opciones.into_iter().enumerate() {
-                let pct = if total > 0 { v * 100 / total } else { 0 };
+                let pct = (v * 100).checked_div(total).unwrap_or(0);
                 bloque = bloque.child(
                     div()
                         .flex()

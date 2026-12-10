@@ -45,6 +45,9 @@ pub enum Pendiente {
     RenombrarCapa(u64, Receiver<Option<Vec<String>>>),
 }
 
+/// Encuesta para el panel: pregunta, opciones con votos, abierta y visible.
+pub type EstadoEncuesta = (String, Vec<(String, u32)>, bool, bool);
+
 /// Gráficos de noticiero.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Grafico {
@@ -1338,7 +1341,7 @@ impl Estudio {
     }
 
     /// Para el panel: (pregunta, opciones con sus votos, abierta, visible en pantalla).
-    pub fn estado_encuesta(&self) -> Option<(String, Vec<(String, u32)>, bool, bool)> {
+    pub fn estado_encuesta(&self) -> Option<EstadoEncuesta> {
         let c = self
             .proyecto
             .escena()
