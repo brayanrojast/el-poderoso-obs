@@ -7,6 +7,7 @@ pub mod clock;
 pub mod diagnostico;
 pub mod flv;
 pub mod h264;
+pub mod historial;
 pub mod media;
 pub mod mp4;
 pub mod proyecto;

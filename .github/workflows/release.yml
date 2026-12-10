@@ -32,6 +32,14 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
 
+      - name: Shaders de Metal
+        # Se compilan en la app al arrancar; aquí se revisan antes para no publicar una versión sin video.
+        run: |
+          if xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            xcrun -sdk macosx metal -std=macos-metal2.3 -c crates/platform-macos/src/mac/shaders.metal -o "$RUNNER_TEMP/shaders.air"
+          else
+            echo "::warning::El runner no trae el compilador de Metal; los shaders no se revisaron"
+          fi
       - name: Clippy (código de macOS)
         run: cargo clippy --target "$TARGET" --workspace -- -D warnings
 

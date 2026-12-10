@@ -2,7 +2,7 @@
 
 use super::audio::MotorAudio;
 use super::camara::SesionAv;
-use super::compositor::{CapaDibujo, Compositor, Lienzo as LienzoGpu, OrigenCapa};
+use super::compositor::{CapaDibujo, Compositor, Lienzo as LienzoGpu, OrigenCapa, ParamCroma};
 use super::encoder_video::EncoderVideo;
 use super::entrada_audio::EntradaAudio;
 use super::gpu::Gpu;
@@ -11,7 +11,7 @@ use super::ranura::Ranura;
 use super::texturas::{self, ImagenCpu};
 use obs_core::clock::{Reloj, RitmoFijo};
 use obs_core::media::Paquete;
-use obs_core::proyecto::{Ajustes, Destino, Fuente, Lienzo, Proyecto, Rect};
+use obs_core::proyecto::{Ajustes, Destino, Filtros, Fuente, Lienzo, Proyecto, Rect, Transicion};
 use obs_core::publisher::{self, Estadisticas, ParametrosDestino};
 use obs_core::recorder::{self, EstadoGrabacion};
 use obs_core::salidas::Distribuidor;
@@ -97,17 +97,72 @@ impl Fuentes {
     }
 }
 
-type CapasLienzo = Vec<(ClaveFuente, Rect)>;
+/// Capa lista para un lienzo: fuente, posición, filtros y opacidad.
+type CapasLienzo = Vec<(ClaveFuente, Rect, Filtros, f32)>;
+
+/// Parámetros de croma para la GPU.
+fn croma_de(f: &Filtros) -> ParamCroma {
+    if !f.croma {
+        return ParamCroma::default();
+    }
+    let c = f.croma_color;
+    ParamCroma {
+        color: [
+            ((c >> 16) & 0xFF) as f32 / 255.0,
+            ((c >> 8) & 0xFF) as f32 / 255.0,
+            (c & 0xFF) as f32 / 255.0,
+            1.0,
+        ],
+        similitud: f.croma_similitud.clamp(0.0, 1.0),
+        suavidad: f.croma_suavidad.clamp(0.0, 1.0),
+        _relleno: [0.0; 2],
+    }
+}
 
 struct CapaRender {
     clave: ClaveFuente,
     horizontal: Rect,
     vertical: Rect,
+    filtros: Filtros,
 }
 
 struct Escenario {
     capas: Vec<CapaRender>,
+    /// Capas de la escena anterior mientras dura el fundido.
+    previas: Vec<CapaRender>,
+    escena_id: u64,
+    /// Inicio y duración (ms) del fundido en curso.
+    fundido: Option<(std::time::Instant, u32)>,
     ajustes: Ajustes,
+}
+
+impl Escenario {
+    /// Avanza el fundido y devuelve las capas de un lienzo con su opacidad.
+    fn capas_de(&mut self) -> (CapasLienzo, CapasLienzo) {
+        let t = match self.fundido {
+            Some((inicio, ms)) => inicio.elapsed().as_secs_f32() * 1000.0 / ms.max(1) as f32,
+            None => 1.0,
+        };
+        if t >= 1.0 {
+            self.fundido = None;
+            self.previas.clear();
+        }
+        let t = t.clamp(0.0, 1.0);
+        // La escena nueva aparece encima; la anterior se va en el último tramo.
+        let op_previa = ((1.0 - t) / 0.3).min(1.0);
+        let lista = |vertical: bool| -> CapasLienzo {
+            self.previas
+                .iter()
+                .map(|c| (c, op_previa))
+                .chain(self.capas.iter().map(|c| (c, t)))
+                .map(|(c, op)| {
+                    let r = if vertical { c.vertical } else { c.horizontal };
+                    (c.clave.clone(), r, c.filtros, op)
+                })
+                .collect()
+        };
+        (lista(false), lista(true))
+    }
 }
 
 struct Encoders {
@@ -187,6 +242,9 @@ impl Motor {
         let fuentes = Arc::new(Mutex::new(Fuentes::default()));
         let escenario = Arc::new(Mutex::new(Escenario {
             capas: vec![],
+            previas: vec![],
+            escena_id: 0,
+            fundido: None,
             ajustes: ajustes.clone(),
         }));
         let encoders = Arc::new(Mutex::new(Encoders { h: None, v: None }));
@@ -268,9 +326,24 @@ impl Motor {
                 clave: ClaveFuente::de(&c.fuente),
                 horizontal: c.horizontal,
                 vertical: c.vertical,
+                filtros: c.filtros,
             })
             .collect();
+        let escena_id = p.escena().id;
         if let Ok(mut e) = self.escenario.lock() {
+            if e.escena_id != escena_id {
+                let fundir = e.escena_id != 0
+                    && p.ajustes.transicion == Transicion::Fundido
+                    && p.ajustes.transicion_ms > 0;
+                if fundir {
+                    e.previas = std::mem::take(&mut e.capas);
+                    e.fundido = Some((std::time::Instant::now(), p.ajustes.transicion_ms));
+                } else {
+                    e.previas.clear();
+                    e.fundido = None;
+                }
+                e.escena_id = escena_id;
+            }
             e.capas = capas;
             e.ajustes = p.ajustes.clone();
         }
@@ -601,18 +674,9 @@ fn hilo_compositor(
     let mut contador_seg = (reloj.ahora_us(), 0u32);
     while !detener.load(Ordering::Relaxed) {
         let (ajustes, capas_h, capas_v): (Ajustes, CapasLienzo, CapasLienzo) = {
-            let e = escenario.lock().unwrap();
-            (
-                e.ajustes.clone(),
-                e.capas
-                    .iter()
-                    .map(|c| (c.clave.clone(), c.horizontal))
-                    .collect(),
-                e.capas
-                    .iter()
-                    .map(|c| (c.clave.clone(), c.vertical))
-                    .collect(),
-            )
+            let mut e = escenario.lock().unwrap();
+            let (h, v) = e.capas_de();
+            (e.ajustes.clone(), h, v)
         };
         if ritmo.fps != ajustes.fps.max(1) {
             ritmo = RitmoFijo::nuevo(ajustes.fps.max(1));
@@ -657,18 +721,22 @@ fn hilo_compositor(
         }
         let inicio = reloj.ahora_us();
 
-        let dibujar = |capas: &[(ClaveFuente, Rect)], lienzo: &LienzoGpu| -> Vec<CapaDibujo> {
+        let dibujar = |capas: &CapasLienzo, lienzo: &LienzoGpu| -> Vec<CapaDibujo> {
             let g = fuentes.lock().unwrap();
             let aspecto_lienzo = lienzo.ancho as f32 / lienzo.alto.max(1) as f32;
             capas
                 .iter()
-                .filter_map(|(k, r)| {
+                .filter(|(_, _, _, op)| *op > 0.0)
+                .filter_map(|(k, r, f, op)| {
                     let origen = g.origen(k)?;
-                    let a = g.aspecto(k).unwrap_or(aspecto_lienzo);
+                    let a = f.aspecto(g.aspecto(k).unwrap_or(aspecto_lienzo));
                     let r = r.ajustar(a, aspecto_lienzo);
                     Some(CapaDibujo {
                         origen,
                         rect: [r.x, r.y, r.w, r.h],
+                        uv: f.uv(),
+                        opacidad: *op,
+                        croma: croma_de(f),
                     })
                 })
                 .collect()

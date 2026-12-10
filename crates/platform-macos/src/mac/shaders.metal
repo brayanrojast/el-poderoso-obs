@@ -23,11 +23,40 @@ vertex VSalida vs_capa(uint vid [[vertex_id]], constant Capa& c [[buffer(0)]]) {
     return o;
 }
 
+// Quitar un color (pantalla verde): se compara en el plano de color (Cb, Cr), sin la luz.
+struct Croma {
+    float4 color;     // rgb del color a quitar; w = 1 si el filtro está activo
+    float similitud;
+    float suavidad;
+    float _r0;
+    float _r1;
+};
+
+float2 cbcr(float3 c) {
+    float y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    return float2((c.b - y) / 1.8556, (c.r - y) / 1.5748);
+}
+
+// Devuelve el color premultiplicado con el alfa del croma aplicado.
+float4 aplicar_croma(float4 c, constant Croma& k) {
+    if (k.color.w < 0.5) {
+        return c;
+    }
+    float3 rgb = c.a > 0.0 ? c.rgb / c.a : c.rgb;
+    float d = distance(cbcr(rgb), cbcr(k.color.rgb)) * 2.0;
+    float a = smoothstep(k.similitud, k.similitud + max(k.suavidad, 0.001), d);
+    // Quitar el reflejo verde de los bordes.
+    float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    rgb = mix(float3(y), rgb, a);
+    return float4(rgb * a * c.a, a * c.a);
+}
+
 // Texturas con alfa premultiplicado (capturas opacas, imágenes y texto de CoreGraphics).
 fragment float4 fs_capa(VSalida in [[stage_in]],
                         texture2d<float> t [[texture(0)]],
-                        sampler s [[sampler(0)]]) {
-    return t.sample(s, in.uv) * in.opacidad;
+                        sampler s [[sampler(0)]],
+                        constant Croma& k [[buffer(1)]]) {
+    return aplicar_croma(t.sample(s, in.uv), k) * in.opacidad;
 }
 
 vertex VSalida vs_completo(uint vid [[vertex_id]]) {
@@ -70,7 +99,8 @@ fragment float4 fs_capa_yuv(VSalida in [[stage_in]],
                             texture2d<float> ty [[texture(0)]],
                             texture2d<float> tc [[texture(1)]],
                             sampler s [[sampler(0)]],
-                            constant Yuv& p [[buffer(0)]]) {
+                            constant Yuv& p [[buffer(0)]],
+                            constant Croma& k [[buffer(1)]]) {
     float y = ty.sample(s, in.uv).r;
     float2 c = tc.sample(s, in.uv).rg - 0.5;
     if (p.rango_completo < 0.5) {
@@ -83,5 +113,5 @@ fragment float4 fs_capa_yuv(VSalida in [[stage_in]],
     } else {
         rgb = float3(y + 1.402 * c.y, y - 0.344136 * c.x - 0.714136 * c.y, y + 1.772 * c.x);
     }
-    return float4(saturate(rgb), 1.0) * in.opacidad;
+    return aplicar_croma(float4(saturate(rgb), 1.0), k) * in.opacidad;
 }

@@ -3,6 +3,7 @@
 use crate::almacen;
 use crate::updater::{Actualizador, Estado as EstadoUpd};
 use gpui::{AppContext, Bounds, ClipboardItem, Context, Pixels, Point};
+use obs_core::historial::Historial;
 use obs_core::proyecto::{Destino, Esquina, Fuente, Lienzo, Proyecto, Rect, Tema};
 use obs_core::publisher::EstadoDestino;
 use platform_macos::camara::{self, InfoDispositivo};
@@ -11,7 +12,7 @@ use platform_macos::pantalla::{self, InfoPantalla, InfoVentana};
 use platform_macos::permisos::{self, Permiso};
 use platform_macos::{llavero, Motor};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -71,7 +72,14 @@ pub enum Emergente {
     /// Menú de calidades, abierto en ese punto.
     Calidad(Point<Pixels>),
     AcercaDe,
+    Ajustes,
+    /// Filtros de la capa con ese id.
+    Filtros(u64),
+    Estadisticas,
 }
+
+/// Segundos de historia en la gráfica de estadísticas.
+pub const MUESTRAS_RED: usize = 60;
 
 #[derive(Clone, Copy)]
 pub enum ModoArrastre {
@@ -104,6 +112,8 @@ pub struct Estudio {
     pub inicio_vivo: Option<Instant>,
     pub inicio_grabacion: Option<Instant>,
     pub ultima_grabacion: Option<std::path::PathBuf>,
+    /// Archivo de la grabación en curso.
+    grabacion_actual: Option<std::path::PathBuf>,
     pub permiso_pantalla: Permiso,
     /// Uso de CPU (%) y memoria (MB) de la app, medido cada 2 s.
     pub uso: Arc<std::sync::Mutex<(f32, u64)>>,
@@ -112,6 +122,14 @@ pub struct Estudio {
     pub vista_lienzos: Option<gpui::Entity<crate::vista::VistaLienzos>>,
     pub vista_panel: Option<gpui::Entity<crate::vista::VistaPanel>>,
     pub emergente: Option<Emergente>,
+    pub historial: Historial,
+    /// Escena activa antes de pasar a «Ya vuelvo».
+    escena_antes_pausa: Option<usize>,
+    /// Archivo de marcadores de la grabación o transmisión en curso, y cuántos van.
+    marcadores: Option<(std::path::PathBuf, u32)>,
+    /// kbps enviados por destino, un valor por segundo.
+    pub velocidad: HashMap<u64, VecDeque<f32>>,
+    bytes_previos: HashMap<u64, (u64, Instant)>,
     /// Último toque de Transmitir/Grabar, para ignorar dobles clics.
     ultimo_toque: Option<Instant>,
 }
@@ -181,6 +199,7 @@ impl Estudio {
         .detach();
 
         let estado_upd = actualizador.estado();
+        let proyecto_inicial = proyecto.clone();
         let yo = cx.weak_entity();
         let vista_lienzos = Some(cx.new(|_| crate::vista::VistaLienzos(yo.clone())));
         let vista_panel = Some(cx.new(|_| crate::vista::VistaPanel(yo)));
@@ -199,11 +218,21 @@ impl Estudio {
             inicio_vivo: None,
             inicio_grabacion: None,
             ultima_grabacion: None,
+            grabacion_actual: None,
             permiso_pantalla,
             uso: medir_uso(),
             ultimo_minuto_log: 0,
             tics: 0,
             emergente: None,
+            historial: {
+                let mut h = Historial::default();
+                h.registrar(&proyecto_inicial);
+                h
+            },
+            escena_antes_pausa: None,
+            marcadores: None,
+            velocidad: HashMap::new(),
+            bytes_previos: HashMap::new(),
             ultimo_toque: None,
             vista_lienzos,
             vista_panel,
@@ -244,6 +273,10 @@ impl Estudio {
     pub fn cambio(&mut self, cx: &mut Context<Self>) {
         if let Some(m) = &self.motor {
             m.actualizar(&self.proyecto);
+        }
+        // Mientras se arrastra una capa no se guardan pasos: se guarda uno al soltar.
+        if self.arrastre.is_none() {
+            self.historial.registrar(&self.proyecto);
         }
         self.sucio = Some(Instant::now());
         self.refrescar(cx);
@@ -289,6 +322,13 @@ impl Estudio {
             self.inicio_grabacion = None;
             self.avisar(format!("La grabación se detuvo: {e}"));
             redibujar = true;
+        }
+        // Velocidad de envío por destino, una muestra por segundo.
+        if self.tics.is_multiple_of(10) {
+            self.medir_red();
+            if self.emergente == Some(Emergente::Estadisticas) {
+                redibujar = true;
+            }
         }
         // Cada minuto en vivo: una línea de estado en el log (para revisar transmisiones largas).
         if let (Some(m), Some(inicio)) = (&self.motor, self.inicio_vivo) {
@@ -686,6 +726,172 @@ impl Estudio {
         }
     }
 
+    // ---------- Deshacer, «Ya vuelvo», marcadores y estadísticas ----------
+
+    pub fn deshacer(&mut self, cx: &mut Context<Self>) {
+        if self.historial.deshacer(&mut self.proyecto) {
+            self.seleccion = None;
+            self.cambio(cx);
+        } else {
+            self.avisar("No hay nada que deshacer");
+            self.refrescar(cx);
+        }
+    }
+
+    pub fn rehacer(&mut self, cx: &mut Context<Self>) {
+        if self.historial.rehacer(&mut self.proyecto) {
+            self.seleccion = None;
+            self.cambio(cx);
+        } else {
+            self.avisar("No hay nada que rehacer");
+            self.refrescar(cx);
+        }
+    }
+
+    /// ¿Está activa la escena «Ya vuelvo»?
+    pub fn en_pausa(&self) -> bool {
+        self.proyecto.escena().pausa
+    }
+
+    /// Pasa a la escena «Ya vuelvo» (la crea si no existe) o vuelve a la escena de antes.
+    pub fn alternar_pausa(&mut self, cx: &mut Context<Self>) {
+        if self.en_pausa() {
+            let volver = self
+                .escena_antes_pausa
+                .take()
+                .filter(|i| *i < self.proyecto.escenas.len() && !self.proyecto.escenas[*i].pausa)
+                .or_else(|| self.proyecto.escenas.iter().position(|e| !e.pausa));
+            if let Some(i) = volver {
+                self.proyecto.escena_activa = i;
+            }
+        } else {
+            self.escena_antes_pausa = Some(self.proyecto.escena_activa);
+            self.proyecto.escena_activa = self.proyecto.escena_pausa();
+        }
+        self.seleccion = None;
+        self.cambio(cx);
+    }
+
+    /// Anota el momento actual de la grabación (o de la transmisión) en un .txt al lado del video.
+    pub fn marcador(&mut self, cx: &mut Context<Self>) {
+        let inicio = self.inicio_grabacion.or(self.inicio_vivo);
+        let Some(inicio) = inicio else {
+            self.avisar("Graba o transmite para poner marcadores");
+            self.refrescar(cx);
+            return;
+        };
+        if self.marcadores.is_none() {
+            let ruta = match (&self.inicio_grabacion, &self.grabacion_actual) {
+                (Some(_), Some(g)) => g.with_extension("marcadores.txt"),
+                _ => almacen::archivo_nuevo(&self.proyecto, "Marcadores", "txt"),
+            };
+            self.marcadores = Some((ruta, 0));
+        }
+        let Some((ruta, n)) = self.marcadores.as_mut() else {
+            return;
+        };
+        *n += 1;
+        let t = duracion(inicio.elapsed());
+        let linea = format!("{t} Marcador {n}\n");
+        let r = std::fs::create_dir_all(ruta.parent().unwrap_or(ruta.as_path())).and_then(|_| {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&*ruta)
+                .and_then(|mut f| f.write_all(linea.as_bytes()))
+        });
+        let n = *n;
+        match r {
+            Ok(()) => {
+                log::info!("Marcador {n} en {t}");
+                self.avisar(format!("Marcador {n} · {t}"));
+            }
+            Err(e) => self.avisar(format!("No se pudo guardar el marcador: {e}")),
+        }
+        self.refrescar(cx);
+    }
+
+    /// Una muestra por segundo de los kbps que sale hacia cada destino.
+    fn medir_red(&mut self) {
+        let Some(m) = &self.motor else { return };
+        let ahora = Instant::now();
+        let mut vistos = Vec::new();
+        if let Ok(g) = m.destinos.lock() {
+            for d in g.iter() {
+                let id = d.destino.id;
+                vistos.push(id);
+                let bytes = d.stats.bytes.load(Ordering::Relaxed);
+                if let Some((b0, t0)) = self.bytes_previos.get(&id) {
+                    let seg = ahora.duration_since(*t0).as_secs_f32().max(0.001);
+                    let kbps = bytes.saturating_sub(*b0) as f32 * 8.0 / 1000.0 / seg;
+                    let v = self.velocidad.entry(id).or_default();
+                    v.push_back(kbps);
+                    while v.len() > MUESTRAS_RED {
+                        v.pop_front();
+                    }
+                }
+                self.bytes_previos.insert(id, (bytes, ahora));
+            }
+        }
+        self.bytes_previos.retain(|id, _| vistos.contains(id));
+        self.velocidad.retain(|id, _| vistos.contains(id));
+    }
+
+    /// kbps del último segundo hacia un destino.
+    pub fn kbps(&self, id: u64) -> Option<f32> {
+        self.velocidad.get(&id).and_then(|v| v.back().copied())
+    }
+
+    pub fn elegir_carpeta_grabaciones(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Usar esta carpeta".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(rutas))) = rx.await {
+                if let Some(r) = rutas.into_iter().next() {
+                    let _ = this.update(cx, |v, cx| {
+                        v.proyecto.ajustes.carpeta_grabaciones =
+                            Some(r.to_string_lossy().to_string());
+                        v.cambio(cx);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Cambia los filtros de una capa de la escena activa.
+    pub fn filtros_de(
+        &mut self,
+        id: u64,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut obs_core::proyecto::Filtros),
+    ) {
+        if let Some(c) = self.proyecto.capa_mut(id) {
+            f(&mut c.filtros);
+            self.cambio(cx);
+        }
+    }
+
+    /// Cambia un ajuste del video solo si no hay salidas activas.
+    pub fn ajuste_video(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut obs_core::proyecto::Ajustes),
+    ) {
+        if self.inicio_vivo.is_some() || self.inicio_grabacion.is_some() {
+            self.avisar("Detén la transmisión y la grabación para cambiar el video");
+            self.refrescar(cx);
+            return;
+        }
+        f(&mut self.proyecto.ajustes);
+        self.cambio(cx);
+    }
+
     /// Ignora un segundo toque de Transmitir/Grabar en menos de un segundo (doble clic).
     fn toque_repetido(&mut self) -> bool {
         let ahora = Instant::now();
@@ -1066,6 +1272,9 @@ impl Estudio {
             log::info!("Transmitiendo a {} destino(s)", lista.len());
             m.iniciar_transmision(lista);
             self.inicio_vivo = Some(Instant::now());
+            if self.inicio_grabacion.is_none() {
+                self.marcadores = None;
+            }
         }
         self.refrescar(cx);
     }
@@ -1086,10 +1295,15 @@ impl Estudio {
                 self.ultima_grabacion = Some(r);
             }
             self.inicio_grabacion = None;
+            self.grabacion_actual = None;
+            self.marcadores = None;
         } else {
             let r = almacen::nueva_grabacion(&self.proyecto);
-            m.iniciar_grabacion(r);
+            m.iniciar_grabacion(r.clone());
+            self.grabacion_actual = Some(r);
             self.inicio_grabacion = Some(Instant::now());
+            // Los marcadores pasan a anotarse junto a esta grabación.
+            self.marcadores = None;
         }
         self.refrescar(cx);
     }
@@ -1134,10 +1348,12 @@ impl Estudio {
             Lienzo::Horizontal => c.horizontal,
             Lienzo::Vertical => c.vertical,
         };
-        Some(match self.aspecto_capa(&c.fuente) {
-            Some(a) => r.ajustar(a, aspecto_lienzo),
-            None => r,
-        })
+        Some(
+            match self.aspecto_capa(&c.fuente).map(|a| c.filtros.aspecto(a)) {
+                Some(a) => r.ajustar(a, aspecto_lienzo),
+                None => r,
+            },
+        )
     }
 
     pub fn presionar(&mut self, lienzo: Lienzo, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1238,6 +1454,7 @@ impl Estudio {
 
     pub fn soltar(&mut self, cx: &mut Context<Self>) {
         if self.arrastre.take().is_some() {
+            self.historial.registrar(&self.proyecto);
             self.refrescar(cx);
         }
     }
@@ -1252,7 +1469,7 @@ impl Estudio {
             .capas
             .iter()
             .find(|c| c.id == id)
-            .and_then(|c| self.aspecto_capa(&c.fuente))
+            .and_then(|c| self.aspecto_capa(&c.fuente).map(|a| c.filtros.aspecto(a)))
             .unwrap_or(al);
         let r = match como {
             "llenar" => Rect::COMPLETO,

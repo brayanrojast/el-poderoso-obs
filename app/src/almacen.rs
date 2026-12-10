@@ -59,6 +59,11 @@ fn fecha() -> String {
         })
 }
 
+/// Archivo nuevo en la carpeta de grabaciones: "<prefijo> <fecha>.<ext>".
+pub fn archivo_nuevo(p: &Proyecto, prefijo: &str, ext: &str) -> PathBuf {
+    carpeta_grabaciones(p).join(format!("{prefijo} {}.{ext}", fecha()))
+}
+
 pub fn nueva_grabacion(p: &Proyecto) -> PathBuf {
     carpeta_grabaciones(p).join(format!("Grabación {}.mp4", fecha()))
 }

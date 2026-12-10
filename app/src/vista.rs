@@ -337,6 +337,125 @@ fn item_menu(
         )
 }
 
+/// Opción que se puede elegir (marcada con el color de acento).
+fn chip_sel(
+    t: &Tema,
+    id: impl Into<SharedString>,
+    texto: impl Into<SharedString>,
+    sel: bool,
+) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let hover = t.panel2;
+    div()
+        .id(id)
+        .px_3()
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .text_xs()
+        .cursor_pointer()
+        .when(sel, |d| {
+            d.border_color(t.acento).bg(t.seleccion).text_color(t.texto)
+        })
+        .when(!sel, |d| {
+            d.border_color(t.borde)
+                .text_color(t.tenue)
+                .hover(move |s| s.bg(hover))
+        })
+        .child(texto.into())
+}
+
+/// − valor +
+fn paso(
+    t: &Tema,
+    id: &'static str,
+    valor: String,
+    menos: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    mas: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_1()
+        .child(
+            icono_boton(t, format!("{id}-menos"), "minus")
+                .border_1()
+                .border_color(t.borde)
+                .on_click(menos),
+        )
+        .child(div().min_w(px(78.)).text_center().child(valor))
+        .child(
+            icono_boton(t, format!("{id}-mas"), "plus")
+                .border_1()
+                .border_color(t.borde)
+                .on_click(mas),
+        )
+}
+
+/// Fila de una ventana de ajustes: etiqueta a la izquierda, control a la derecha.
+fn fila(t: &Tema, etiqueta: &'static str, control: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .min_h(px(34.))
+        .child(
+            div()
+                .w(px(130.))
+                .flex_shrink_0()
+                .text_color(t.tenue)
+                .child(etiqueta),
+        )
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .child(control),
+        )
+}
+
+fn titulo_seccion(t: &Tema, texto: &'static str) -> Div {
+    div()
+        .pt_3()
+        .pb_1()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.tenue)
+        .child(texto)
+}
+
+/// Barras con los kbps de cada segundo (la más nueva a la derecha).
+fn grafica(t: &Tema, v: &std::collections::VecDeque<f32>, objetivo: f32) -> Div {
+    let max = v.iter().copied().fold(objetivo, f32::max).max(1.0);
+    let relleno = ui::MUESTRAS_RED.saturating_sub(v.len());
+    div()
+        .h(px(46.))
+        .w_full()
+        .p_1()
+        .flex()
+        .flex_row()
+        .items_end()
+        .gap(px(1.))
+        .rounded_md()
+        .bg(t.fondo)
+        .children((0..ui::MUESTRAS_RED).map(|i| {
+            let k = if i < relleno { 0.0 } else { v[i - relleno] };
+            div()
+                .flex_1()
+                .h(relative((k / max).clamp(0.0, 1.0)))
+                .rounded_sm()
+                .bg(t.acento)
+        }))
+}
+
 /// Contenedor de un menú flotante.
 fn caja_menu(t: &Tema, ancho: f32) -> Div {
     div()
@@ -506,6 +625,32 @@ impl Estudio {
                     )
                     .into_any_element()
             }
+            Emergente::Ajustes => fondo
+                .bg(rgba(0x0000_0088))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(self.ventana_ajustes(t, cx))
+                .into_any_element(),
+            Emergente::Filtros(id) => match self.ventana_filtros(t, id, cx) {
+                Some(v) => fondo
+                    .bg(rgba(0x0000_0088))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(v)
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
+            Emergente::Estadisticas => fondo
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(16.))
+                        .bottom(px(38.))
+                        .child(self.panel_estadisticas(t)),
+                )
+                .into_any_element(),
             Emergente::AcercaDe => {
                 let hover = t.panel2;
                 fondo
@@ -579,6 +724,410 @@ impl Estudio {
                     .into_any_element()
             }
         }
+    }
+
+    fn pie_listo(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+        let hover = t.panel2;
+        div().pt_4().flex().flex_row().justify_end().child(
+            div()
+                .id("listo")
+                .px_4()
+                .py_1()
+                .rounded_md()
+                .bg(t.acento)
+                .text_color(t.sobre_acento)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child("Listo")
+                .on_click(cx.listener(|this, _, _, cx| this.cerrar_emergente(cx))),
+        )
+    }
+
+    fn ventana_ajustes(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
+        use obs_core::proyecto::Transicion;
+        let a = &self.proyecto.ajustes;
+        let actual = self.calidad_actual();
+        let calidades = ui::CALIDADES.iter().enumerate().map(|(i, c)| {
+            let corto: String = c.0.split(" · ").take(2).collect::<Vec<_>>().join(" · ");
+            chip_sel(t, format!("cal-{i}"), corto, actual == Some(i)).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let c = ui::CALIDADES[i];
+                    this.ajuste_video(cx, |a| {
+                        a.ancho = c.1;
+                        a.alto = c.2;
+                        a.fps = c.3;
+                        a.bitrate_kbps = c.4;
+                        a.bitrate_vertical_kbps = c.4 * 3 / 4;
+                    })
+                },
+            ))
+        });
+        let audio = [96u32, 128, 160, 192, 256].map(|k| {
+            chip_sel(
+                t,
+                format!("aac-{k}"),
+                format!("{k} kbps"),
+                a.audio_kbps == k,
+            )
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.ajuste_video(cx, |a| a.audio_kbps = k)),
+            )
+        });
+        let transiciones = [
+            (Transicion::Corte, "Corte"),
+            (Transicion::Fundido, "Fundido"),
+        ]
+        .map(|(tr, n)| {
+            chip_sel(t, format!("tr-{n}"), n, a.transicion == tr).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.proyecto.ajustes.transicion = tr;
+                    this.cambio(cx);
+                },
+            ))
+        });
+        let fundido = a.transicion == Transicion::Fundido;
+        let duraciones = [150u32, 300, 500, 1000].map(|ms| {
+            chip_sel(
+                t,
+                format!("ms-{ms}"),
+                format!("{ms} ms"),
+                a.transicion_ms == ms,
+            )
+            .when(!fundido, |d| d.opacity(0.4))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.proyecto.ajustes.transicion_ms = ms;
+                this.cambio(cx);
+            }))
+        });
+        let temas = [
+            (TemaProyecto::Oscuro, "Oscuro"),
+            (TemaProyecto::Crema, "Crema"),
+        ]
+        .map(|(tm, n)| {
+            chip_sel(t, format!("tema-{n}"), n, a.tema == tm).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.proyecto.ajustes.tema = tm;
+                    this.cambio(cx);
+                },
+            ))
+        });
+        let carpeta = crate::almacen::carpeta_grabaciones(&self.proyecto)
+            .display()
+            .to_string();
+        let mic = self
+            .motor
+            .as_ref()
+            .and_then(|m| m.nombre_microfono())
+            .unwrap_or_else(|| "Ninguno".into());
+        caja_menu(t, 560.)
+            .p_5()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Ajustes"),
+            )
+            .child(titulo_seccion(t, "VIDEO"))
+            .child(fila(
+                t,
+                "Calidad",
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(calidades),
+            ))
+            .child(fila(
+                t,
+                "Bitrate",
+                paso(
+                    t,
+                    "bitrate",
+                    format!("{} kbps", a.bitrate_kbps),
+                    cx.listener(|this, _, _, cx| {
+                        this.ajuste_video(cx, |a| {
+                            a.bitrate_kbps = a.bitrate_kbps.saturating_sub(500).max(1000);
+                            a.bitrate_vertical_kbps = a.bitrate_kbps * 3 / 4;
+                        })
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.ajuste_video(cx, |a| {
+                            a.bitrate_kbps = (a.bitrate_kbps + 500).min(20000);
+                            a.bitrate_vertical_kbps = a.bitrate_kbps * 3 / 4;
+                        })
+                    }),
+                ),
+            ))
+            .child(titulo_seccion(t, "AUDIO"))
+            .child(fila(
+                t,
+                "Bitrate AAC",
+                div().flex().flex_row().gap_1().children(audio),
+            ))
+            .child(fila(
+                t,
+                "Micrófono",
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().truncate().max_w(px(220.)).child(mic))
+                    .child(
+                        chip_sel(t, "cambiar-mic", "Cambiar…", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.cerrar_emergente(cx);
+                                this.pedir_microfono();
+                            },
+                        )),
+                    ),
+            ))
+            .child(titulo_seccion(t, "ESCENAS"))
+            .child(fila(
+                t,
+                "Transición",
+                div().flex().flex_row().gap_1().children(transiciones),
+            ))
+            .child(fila(
+                t,
+                "Duración",
+                div().flex().flex_row().gap_1().children(duraciones),
+            ))
+            .child(titulo_seccion(t, "GRABACIONES"))
+            .child(fila(
+                t,
+                "Carpeta",
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().truncate().max_w(px(230.)).text_xs().child(carpeta))
+                    .child(chip_sel(t, "cambiar-carpeta", "Cambiar…", false).on_click(
+                        cx.listener(|this, _, _, cx| this.elegir_carpeta_grabaciones(cx)),
+                    ))
+                    .child(
+                        chip_sel(t, "abrir-carpeta", "Abrir", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.abrir_grabaciones(cx))),
+                    ),
+            ))
+            .child(titulo_seccion(t, "APARIENCIA"))
+            .child(fila(
+                t,
+                "Tema",
+                div().flex().flex_row().gap_1().children(temas),
+            ))
+            .child(self.pie_listo(t, cx))
+    }
+
+    fn ventana_filtros(&self, t: &Tema, id: u64, cx: &mut Context<Self>) -> Option<Div> {
+        let c = self.proyecto.escena().capas.iter().find(|c| c.id == id)?;
+        let f = c.filtros;
+        let lados: [(&'static str, &'static str); 4] = [
+            ("Izquierda", "rec-izq"),
+            ("Arriba", "rec-arr"),
+            ("Derecha", "rec-der"),
+            ("Abajo", "rec-aba"),
+        ];
+        let recortes = lados.iter().enumerate().map(|(k, &(nombre, ident))| {
+            fila(
+                t,
+                nombre,
+                paso(
+                    t,
+                    ident,
+                    format!("{:.0} %", f.recorte[k] * 100.0),
+                    cx.listener(move |this, _, _, cx| {
+                        this.filtros_de(id, cx, |f| f.recorte[k] = (f.recorte[k] - 0.02).max(0.0))
+                    }),
+                    cx.listener(move |this, _, _, cx| {
+                        this.filtros_de(id, cx, |f| f.recorte[k] = (f.recorte[k] + 0.02).min(0.45))
+                    }),
+                ),
+            )
+        });
+        let colores: [(&'static str, u32); 3] = [
+            ("Verde", 0x00B140),
+            ("Verde vivo", 0x00FF00),
+            ("Azul", 0x0047BB),
+        ];
+        let chips_color = colores.map(|(n, col)| {
+            chip_sel(t, format!("col-{col}"), n, f.croma_color == col)
+                .gap_2()
+                .child(div().w(px(10.)).h(px(10.)).rounded_full().bg(rgb(col)))
+                .flex_row_reverse()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.filtros_de(id, cx, |f| {
+                        f.croma = true;
+                        f.croma_color = col;
+                    })
+                }))
+        });
+        Some(
+            caja_menu(t, 480.)
+                .p_5()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::BOLD)
+                        .child("Filtros"),
+                )
+                .child(div().text_xs().text_color(t.tenue).child(c.nombre.clone()))
+                .child(titulo_seccion(t, "IMAGEN"))
+                .child(fila(
+                    t,
+                    "Espejo",
+                    interruptor(t, "f-espejo", f.espejo).on_click(cx.listener(
+                        move |this, _, _, cx| this.filtros_de(id, cx, |f| f.espejo = !f.espejo),
+                    )),
+                ))
+                .child(titulo_seccion(t, "RECORTE"))
+                .children(recortes)
+                .child(titulo_seccion(t, "QUITAR FONDO (CROMA)"))
+                .child(fila(
+                    t,
+                    "Activado",
+                    interruptor(t, "f-croma", f.croma).on_click(cx.listener(
+                        move |this, _, _, cx| this.filtros_de(id, cx, |f| f.croma = !f.croma),
+                    )),
+                ))
+                .child(fila(
+                    t,
+                    "Color",
+                    div().flex().flex_row().gap_1().children(chips_color),
+                ))
+                .child(fila(
+                    t,
+                    "Similitud",
+                    paso(
+                        t,
+                        "similitud",
+                        format!("{:.0}", f.croma_similitud * 100.0),
+                        cx.listener(move |this, _, _, cx| {
+                            this.filtros_de(id, cx, |f| {
+                                f.croma_similitud = (f.croma_similitud - 0.05).max(0.05)
+                            })
+                        }),
+                        cx.listener(move |this, _, _, cx| {
+                            this.filtros_de(id, cx, |f| {
+                                f.croma_similitud = (f.croma_similitud + 0.05).min(0.95)
+                            })
+                        }),
+                    ),
+                ))
+                .child(fila(
+                    t,
+                    "Suavidad",
+                    paso(
+                        t,
+                        "suavidad",
+                        format!("{:.0}", f.croma_suavidad * 100.0),
+                        cx.listener(move |this, _, _, cx| {
+                            this.filtros_de(id, cx, |f| {
+                                f.croma_suavidad = (f.croma_suavidad - 0.02).max(0.0)
+                            })
+                        }),
+                        cx.listener(move |this, _, _, cx| {
+                            this.filtros_de(id, cx, |f| {
+                                f.croma_suavidad = (f.croma_suavidad + 0.02).min(0.5)
+                            })
+                        }),
+                    ),
+                ))
+                .child(
+                    div()
+                        .pt_4()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .child(
+                            chip_sel(t, "f-reset", "Quitar todos los filtros", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.filtros_de(id, cx, |f| *f = Default::default())
+                                }),
+                            ),
+                        )
+                        .child(self.pie_listo(t, cx)),
+                ),
+        )
+    }
+
+    fn panel_estadisticas(&self, t: &Tema) -> Div {
+        let (fps, ms, perdidos) = self
+            .motor
+            .as_ref()
+            .map(|m| {
+                (
+                    m.estado.fps_real.load(Ordering::Relaxed),
+                    m.estado.ms_frame.load(Ordering::Relaxed),
+                    m.estado.frames_perdidos.load(Ordering::Relaxed),
+                )
+            })
+            .unwrap_or_default();
+        let (cpu, mb) = self.uso.lock().map(|u| *u).unwrap_or_default();
+        let a = &self.proyecto.ajustes;
+        let destinos: Vec<Div> = self
+            .proyecto
+            .destinos
+            .iter()
+            .filter_map(|d| {
+                let v = self.velocidad.get(&d.id)?;
+                let objetivo = match d.lienzo {
+                    Lienzo::Horizontal => a.bitrate_kbps,
+                    Lienzo::Vertical => a.bitrate_vertical_kbps,
+                } as f32
+                    + a.audio_kbps as f32;
+                let actual = v.back().copied().unwrap_or(0.0);
+                let promedio = if v.is_empty() {
+                    0.0
+                } else {
+                    v.iter().sum::<f32>() / v.len() as f32
+                };
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .pt_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(d.nombre.clone()),
+                                )
+                                .child(div().text_xs().text_color(t.tenue).child(format!(
+                                    "{:.1} Mbps · promedio {:.1}",
+                                    actual / 1000.0,
+                                    promedio / 1000.0
+                                ))),
+                        )
+                        .child(grafica(t, v, objetivo)),
+                )
+            })
+            .collect();
+        let vacio = destinos.is_empty();
+        caja_menu(t, 380.)
+            .p_4()
+            .gap_1()
+            .child(div().font_weight(FontWeight::BOLD).child("Estadísticas"))
+            .child(fila(t, "Video", format!("{fps} fps · {ms} ms/frame")))
+            .child(fila(t, "Frames perdidos", format!("{perdidos}")))
+            .child(fila(t, "App", format!("CPU {cpu:.1} % · {mb} MB")))
+            .when(vacio, |d| {
+                d.child(
+                    div()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(t.tenue)
+                        .child("Transmite para ver la velocidad de envío a cada destino."),
+                )
+            })
+            .children(destinos)
     }
 
     // ---------- Barra de título ----------
@@ -659,11 +1208,19 @@ impl Estudio {
                             .on_click(cx.listener(|this, _, _, cx| this.alternar_vertical(cx))),
                     ),
             )
-            .child(icono_boton(t, "ajustes", "settings").on_click(cx.listener(
-                |this, ev: &ClickEvent, _, cx| {
-                    this.abrir_emergente(Emergente::Calidad(ev.position()), cx)
-                },
-            )))
+            .child(
+                icono_boton(t, "deshacer", "undo-2")
+                    .when(!self.historial.puede_deshacer(), |d| d.opacity(0.35))
+                    .on_click(cx.listener(|this, _, _, cx| this.deshacer(cx))),
+            )
+            .child(
+                icono_boton(t, "rehacer", "redo-2")
+                    .when(!self.historial.puede_rehacer(), |d| d.opacity(0.35))
+                    .on_click(cx.listener(|this, _, _, cx| this.rehacer(cx))),
+            )
+            .child(icono_boton(t, "ajustes", "settings").on_click(
+                cx.listener(|this, _, _, cx| this.abrir_emergente(Emergente::Ajustes, cx)),
+            ))
             .child(
                 icono_boton(
                     t,
@@ -1030,11 +1587,17 @@ impl Estudio {
                     .cursor_pointer()
                     .when(sel, |d| d.bg(t.seleccion))
                     .when(!sel, |d| d.hover(move |s| s.bg(hover)))
-                    .child(
-                        punto(if sel { t.acento } else { t.borde })
-                            .w(px(6.))
-                            .h(px(6.)),
-                    )
+                    .map(|d| {
+                        if e.pausa {
+                            d.child(ico("coffee", 13., if sel { t.acento } else { t.tenue }))
+                        } else {
+                            d.child(
+                                punto(if sel { t.acento } else { t.borde })
+                                    .w(px(6.))
+                                    .h(px(6.)),
+                            )
+                        }
+                    })
                     .child(div().flex_1().truncate().child(e.nombre.clone()))
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                         if ev.click_count() >= 2 {
@@ -1087,6 +1650,13 @@ impl Estudio {
                     if let Some(id) = this.seleccion {
                         this.proyecto.mover_capa(id, -1);
                         this.cambio(cx);
+                    }
+                }))
+                .into_any_element(),
+            atenuar(icono_boton(t, "filtros", "sliders-horizontal"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(id) = this.seleccion {
+                        this.abrir_emergente(Emergente::Filtros(id), cx)
                     }
                 }))
                 .into_any_element(),
@@ -1464,9 +2034,17 @@ impl Estudio {
             .map(|d| {
                 let id = d.id;
                 let (color, texto) = match self.estado_destino(id) {
-                    Some((EstadoDestino::EnVivo, b, _)) => {
-                        (t.ok, format!("En vivo · {:.1} MB", b as f64 / 1e6))
-                    }
+                    Some((EstadoDestino::EnVivo, b, _)) => (
+                        t.ok,
+                        match self.kbps(id) {
+                            Some(k) => format!(
+                                "En vivo · {:.1} Mbps · {:.0} MB",
+                                k / 1000.0,
+                                b as f64 / 1e6
+                            ),
+                            None => format!("En vivo · {:.1} MB", b as f64 / 1e6),
+                        },
+                    ),
                     Some((EstadoDestino::Conectando, _, _)) => (t.aviso, "Conectando…".into()),
                     Some((EstadoDestino::Reconectando, _, e)) => {
                         (t.aviso, format!("Reconectando… {e}"))
@@ -1682,6 +2260,44 @@ impl Estudio {
                 )
                 .child(
                     div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(
+                            boton(
+                                t,
+                                "pausa",
+                                if self.en_pausa() {
+                                    "Volver"
+                                } else {
+                                    "Ya vuelvo"
+                                },
+                            )
+                            .child(ico(
+                                "coffee",
+                                14.,
+                                if self.en_pausa() { t.acento } else { t.tenue },
+                            ))
+                            .flex_row_reverse()
+                            .flex_1()
+                            .h(px(32.))
+                            .when(self.en_pausa(), |d| {
+                                d.border_color(t.acento).bg(t.seleccion)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.alternar_pausa(cx))),
+                        )
+                        .child(
+                            boton(t, "marcador", "")
+                                .w(px(36.))
+                                .h(px(32.))
+                                .px_0()
+                                .child(ico("bookmark", 14., t.tenue))
+                                .when(!grabando && !transmitiendo, |d| d.opacity(0.4))
+                                .on_click(cx.listener(|this, _, _, cx| this.marcador(cx))),
+                        ),
+                )
+                .child(
+                    div()
                         .id("calidad")
                         .flex()
                         .flex_row()
@@ -1730,8 +2346,8 @@ impl Estudio {
                         .text_color(t.tenue)
                         .child(ico("settings", 13., t.tenue))
                         .child("Ajustes")
-                        .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                            this.abrir_emergente(Emergente::Calidad(ev.position()), cx)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.abrir_emergente(Emergente::Ajustes, cx)
                         })),
                 ),
         )
@@ -1810,6 +2426,24 @@ impl Estudio {
             )
             .child(format!("CPU {cpu:.1} %"))
             .child(format!("{mb} MB"))
+            .child(
+                div()
+                    .id("estadisticas")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(ico("activity", 12., t.tenue))
+                    .child("Estadísticas")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.abrir_emergente(Emergente::Estadisticas, cx)
+                    })),
+            )
             .child(format!("v{}", self.actualizador.version_actual()))
             .child(
                 div()

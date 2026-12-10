@@ -17,7 +17,12 @@ actions!(
         AbrirGrabaciones,
         Transmitir,
         Grabar,
-        Calidad,
+        Ajustes,
+        Deshacer,
+        Rehacer,
+        YaVuelvo,
+        Marcador,
+        Estadisticas,
         LienzoVertical,
         CambiarTema,
         Escena1,
@@ -80,10 +85,13 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
     en_estudio!(AbrirGrabaciones, |e, cx| e.abrir_grabaciones(cx));
     en_estudio!(Transmitir, |e, cx| e.alternar_transmision(cx));
     en_estudio!(Grabar, |e, cx| e.alternar_grabacion(cx));
-    en_estudio!(Calidad, |e, cx| e.abrir_emergente(
-        Emergente::Calidad(gpui::point(gpui::px(1100.), gpui::px(420.))),
-        cx
-    ));
+    en_estudio!(Ajustes, |e, cx| e.abrir_emergente(Emergente::Ajustes, cx));
+    en_estudio!(Deshacer, |e, cx| e.deshacer(cx));
+    en_estudio!(Rehacer, |e, cx| e.rehacer(cx));
+    en_estudio!(YaVuelvo, |e, cx| e.alternar_pausa(cx));
+    en_estudio!(Marcador, |e, cx| e.marcador(cx));
+    en_estudio!(Estadisticas, |e, cx| e
+        .abrir_emergente(Emergente::Estadisticas, cx));
     en_estudio!(LienzoVertical, |e, cx| e.alternar_vertical(cx));
     en_estudio!(CambiarTema, |e, cx| e.alternar_tema(cx));
     en_estudio!(CopiarDiagnostico, |e, cx| e.copiar_diagnostico(cx));
@@ -107,7 +115,12 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
         KeyBinding::new("cmd-shift-o", AbrirGrabaciones, None),
         KeyBinding::new("cmd-shift-s", Transmitir, None),
         KeyBinding::new("cmd-shift-r", Grabar, None),
-        KeyBinding::new("cmd-,", Calidad, None),
+        KeyBinding::new("cmd-,", Ajustes, None),
+        KeyBinding::new("cmd-z", Deshacer, None),
+        KeyBinding::new("cmd-shift-z", Rehacer, None),
+        KeyBinding::new("cmd-b", YaVuelvo, None),
+        KeyBinding::new("cmd-shift-m", Marcador, None),
+        KeyBinding::new("cmd-shift-i", Estadisticas, None),
         KeyBinding::new("cmd-shift-v", LienzoVertical, None),
         KeyBinding::new("cmd-shift-l", CambiarTema, None),
         KeyBinding::new("cmd-1", Escena1, None),
@@ -128,7 +141,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
             items: vec![
                 MenuItem::action("Acerca de El poderoso OBS", AcercaDe),
                 MenuItem::separator(),
-                MenuItem::action("Calidad y ajustes…", Calidad),
+                MenuItem::action("Ajustes…", Ajustes),
                 MenuItem::separator(),
                 MenuItem::os_submenu("Servicios", SystemMenuType::Services),
                 MenuItem::separator(),
@@ -140,8 +153,17 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
             ],
         },
         Menu {
+            name: "Editar".into(),
+            items: vec![
+                MenuItem::action("Deshacer", Deshacer),
+                MenuItem::action("Rehacer", Rehacer),
+            ],
+        },
+        Menu {
             name: "Escena".into(),
             items: vec![
+                MenuItem::action("Ya vuelvo / Volver", YaVuelvo),
+                MenuItem::separator(),
                 MenuItem::action("Nueva escena", NuevaEscena),
                 MenuItem::action("Duplicar escena", DuplicarEscena),
                 MenuItem::separator(),
@@ -159,6 +181,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
             items: vec![
                 MenuItem::action("Transmitir / Detener", Transmitir),
                 MenuItem::action("Grabar / Detener", Grabar),
+                MenuItem::action("Poner marcador", Marcador),
                 MenuItem::separator(),
                 MenuItem::action("Abrir carpeta de grabaciones", AbrirGrabaciones),
             ],
@@ -168,6 +191,8 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
             items: vec![
                 MenuItem::action("Lienzo vertical 9:16", LienzoVertical),
                 MenuItem::action("Tema claro / oscuro", CambiarTema),
+                MenuItem::separator(),
+                MenuItem::action("Estadísticas", Estadisticas),
             ],
         },
         Menu {

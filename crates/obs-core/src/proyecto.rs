@@ -130,6 +130,72 @@ impl Fuente {
     }
 }
 
+/// Filtros de una capa (sobre todo para la cámara).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Filtros {
+    /// Voltear horizontalmente (como un espejo).
+    pub espejo: bool,
+    /// Recorte por lado como fracción del tamaño: izquierda, arriba, derecha, abajo.
+    pub recorte: [f32; 4],
+    /// Quitar un color de fondo (pantalla verde).
+    pub croma: bool,
+    /// Color a quitar, 0xRRGGBB.
+    pub croma_color: u32,
+    /// Qué tan parecido debe ser un color para quitarlo (0..1).
+    pub croma_similitud: f32,
+    /// Borde suave entre lo que se quita y lo que queda (0..1).
+    pub croma_suavidad: f32,
+}
+
+impl Default for Filtros {
+    fn default() -> Self {
+        Filtros {
+            espejo: false,
+            recorte: [0.0; 4],
+            croma: false,
+            croma_color: 0x00FF00,
+            croma_similitud: 0.40,
+            croma_suavidad: 0.08,
+        }
+    }
+}
+
+impl Filtros {
+    /// Recorte saneado: cada lado entre 0 y 0.45.
+    fn recorte_valido(&self) -> [f32; 4] {
+        self.recorte.map(|v| {
+            if v.is_finite() {
+                v.clamp(0.0, 0.45)
+            } else {
+                0.0
+            }
+        })
+    }
+
+    /// Región de la textura a dibujar: u, v, du, dv (du negativo = espejo).
+    pub fn uv(&self) -> [f32; 4] {
+        let [i, a, d, b] = self.recorte_valido();
+        let (u, du) = (i, 1.0 - i - d);
+        let (v, dv) = (a, 1.0 - a - b);
+        if self.espejo {
+            [u + du, v, -du, dv]
+        } else {
+            [u, v, du, dv]
+        }
+    }
+
+    /// Aspecto (ancho/alto) de la fuente después de recortarla.
+    pub fn aspecto(&self, aspecto_fuente: f32) -> f32 {
+        let [i, a, d, b] = self.recorte_valido();
+        aspecto_fuente * (1.0 - i - d) / (1.0 - a - b)
+    }
+
+    pub fn activo(&self) -> bool {
+        self.espejo || self.croma || self.recorte_valido().iter().any(|v| *v > 0.0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Capa {
     pub id: u64,
@@ -143,6 +209,8 @@ pub struct Capa {
     /// Bloqueada: no se puede mover con el ratón en la vista previa.
     #[serde(default)]
     pub bloqueada: bool,
+    #[serde(default)]
+    pub filtros: Filtros,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -151,6 +219,9 @@ pub struct Escena {
     pub nombre: String,
     /// De abajo hacia arriba: la última se dibuja encima.
     pub capas: Vec<Capa>,
+    /// Escena de «Ya vuelvo» (se activa con un toque).
+    #[serde(default)]
+    pub pausa: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -179,6 +250,14 @@ pub struct Destino {
     pub activo: bool,
 }
 
+/// Cómo se pasa de una escena a otra.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Transicion {
+    Corte,
+    #[default]
+    Fundido,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Tema {
     #[default]
@@ -203,6 +282,9 @@ pub struct Ajustes {
     pub vol_sistema: f32,
     pub mic_silenciado: bool,
     pub sistema_silenciado: bool,
+    pub transicion: Transicion,
+    /// Duración del fundido en milisegundos.
+    pub transicion_ms: u32,
 }
 
 impl Default for Ajustes {
@@ -222,6 +304,8 @@ impl Default for Ajustes {
             vol_sistema: 1.0,
             mic_silenciado: false,
             sistema_silenciado: false,
+            transicion: Transicion::Fundido,
+            transicion_ms: 300,
         }
     }
 }
@@ -243,6 +327,7 @@ impl Default for Proyecto {
                 id: 1,
                 nombre: "Escena 1".into(),
                 capas: vec![],
+                pausa: false,
             }],
             escena_activa: 0,
             destinos: vec![],
@@ -276,6 +361,7 @@ impl Proyecto {
             id,
             nombre: format!("Escena {n}"),
             capas: vec![],
+            pausa: false,
         });
         self.escena_activa = self.escenas.len() - 1;
         id
@@ -289,6 +375,7 @@ impl Proyecto {
         let mut copia = original;
         copia.id = self.nuevo_id();
         copia.nombre = format!("{} (copia)", copia.nombre);
+        copia.pausa = false;
         for c in copia.capas.iter_mut() {
             c.id = self.nuevo_id();
         }
@@ -322,8 +409,49 @@ impl Proyecto {
             vertical,
             visible: true,
             bloqueada: false,
+            filtros: Filtros::default(),
         });
         id
+    }
+
+    /// Índice de la escena «Ya vuelvo»; la crea (con un texto centrado) si no existe.
+    pub fn escena_pausa(&mut self) -> usize {
+        if let Some(i) = self.escenas.iter().position(|e| e.pausa) {
+            return i;
+        }
+        let id = self.nuevo_id();
+        let id_texto = self.nuevo_id();
+        self.escenas.push(Escena {
+            id,
+            nombre: "Ya vuelvo".into(),
+            capas: vec![Capa {
+                id: id_texto,
+                nombre: "Ya vuelvo".into(),
+                fuente: Fuente::Texto {
+                    texto: "Ya vuelvo".into(),
+                    tamano: 120.0,
+                    color: 0xFFFF_FFFF,
+                    fondo: None,
+                },
+                horizontal: Rect {
+                    x: 0.2,
+                    y: 0.38,
+                    w: 0.6,
+                    h: 0.24,
+                },
+                vertical: Rect {
+                    x: 0.08,
+                    y: 0.42,
+                    w: 0.84,
+                    h: 0.16,
+                },
+                visible: true,
+                bloqueada: false,
+                filtros: Filtros::default(),
+            }],
+            pausa: true,
+        });
+        self.escenas.len() - 1
     }
 
     pub fn capa_mut(&mut self, id: u64) -> Option<&mut Capa> {
@@ -379,7 +507,56 @@ impl Proyecto {
         p.ajustes.fps = p.ajustes.fps.clamp(10, 60);
         p.ajustes.ancho = p.ajustes.ancho.clamp(320, 3840) & !1;
         p.ajustes.alto = p.ajustes.alto.clamp(240, 2160) & !1;
+        p.ajustes.transicion_ms = p.ajustes.transicion_ms.min(3000);
         p
+    }
+}
+
+#[cfg(test)]
+mod tests_nuevos {
+    use super::*;
+
+    #[test]
+    fn filtros_uv_espejo_y_recorte() {
+        let f = Filtros {
+            recorte: [0.1, 0.0, 0.1, 0.2],
+            ..Filtros::default()
+        };
+        let uv = f.uv();
+        assert!((uv[0] - 0.1).abs() < 1e-6 && (uv[2] - 0.8).abs() < 1e-6);
+        assert!((uv[3] - 0.8).abs() < 1e-6);
+        assert!((f.aspecto(16.0 / 9.0) - 16.0 / 9.0).abs() < 1e-5);
+        let e = Filtros {
+            espejo: true,
+            ..Filtros::default()
+        };
+        assert_eq!(e.uv(), [1.0, 0.0, -1.0, 1.0]);
+        // Valores absurdos no rompen nada.
+        let mal = Filtros {
+            recorte: [9.0, f32::NAN, -1.0, 0.0],
+            ..Filtros::default()
+        };
+        assert!(mal.uv().iter().all(|v| v.is_finite()) && mal.uv()[2] > 0.0);
+    }
+
+    #[test]
+    fn escena_pausa_se_crea_una_vez() {
+        let mut p = Proyecto::default();
+        let i = p.escena_pausa();
+        assert_eq!(p.escena_pausa(), i);
+        assert_eq!(p.escenas.len(), 2);
+        assert!(p.escenas[i].pausa && p.escenas[i].capas.len() == 1);
+        p.duplicar_escena(i);
+        assert_eq!(p.escenas.iter().filter(|e| e.pausa).count(), 1);
+    }
+
+    #[test]
+    fn proyecto_viejo_carga_con_valores_nuevos() {
+        let json = r#"{"escenas":[{"id":1,"nombre":"A","capas":[]}],"ajustes":{"fps":30}}"#;
+        let p = Proyecto::de_json(json);
+        assert_eq!(p.ajustes.transicion, Transicion::Fundido);
+        assert_eq!(p.ajustes.transicion_ms, 300);
+        assert!(!p.escenas[0].pausa);
     }
 }
 

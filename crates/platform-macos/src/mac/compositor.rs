@@ -52,6 +52,17 @@ enum TexCapa {
     Yuv(Textura, Textura, ParamYuv),
 }
 
+/// Parámetros del filtro de croma (mismo orden que `Croma` en shaders.metal).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ParamCroma {
+    /// rgb del color a quitar; el cuarto valor es 1 si el filtro está activo.
+    pub color: [f32; 4],
+    pub similitud: f32,
+    pub suavidad: f32,
+    pub _relleno: [f32; 2],
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ParamCapa {
@@ -73,6 +84,10 @@ pub struct CapaDibujo {
     pub origen: OrigenCapa,
     /// Rect normalizado en el lienzo.
     pub rect: [f32; 4],
+    /// Región de la textura (u, v, du, dv); du negativo voltea (espejo).
+    pub uv: [f32; 4],
+    pub opacidad: f32,
+    pub croma: ParamCroma,
 }
 
 /// Lienzo de salida: pool de pixel buffers NV12 + textura intermedia BGRA.
@@ -344,7 +359,7 @@ impl Compositor {
 
         // Texturas de las capas (se mantienen vivas hasta terminar el command buffer).
         let mut vivas: Vec<CFRetained<CVMetalTexture>> = vec![y_cv, c_cv];
-        let mut dibujos: Vec<(TexCapa, ParamCapa)> = Vec::with_capacity(capas.len());
+        let mut dibujos: Vec<(TexCapa, ParamCapa, ParamCroma)> = Vec::with_capacity(capas.len());
         for c in capas {
             let tex = match &c.origen {
                 OrigenCapa::Pixel(pb) => {
@@ -392,10 +407,11 @@ impl Compositor {
                 tex,
                 ParamCapa {
                     rect: c.rect,
-                    uv: [0.0, 0.0, 1.0, 1.0],
-                    opacidad: 1.0,
+                    uv: c.uv,
+                    opacidad: c.opacidad.clamp(0.0, 1.0),
                     _relleno: [0.0; 3],
                 },
+                c.croma,
             ));
         }
 
@@ -416,12 +432,20 @@ impl Compositor {
         });
         let enc = cb.renderCommandEncoderWithDescriptor(&rp)?;
         unsafe { enc.setFragmentSamplerState_atIndex(Some(&self.muestreo), 0) };
-        for (tex, p) in &dibujos {
+        for (tex, p, k) in &dibujos {
+            if p.opacidad <= 0.0 {
+                continue;
+            }
             unsafe {
                 enc.setVertexBytes_length_atIndex(
                     NonNull::from(p).cast(),
                     std::mem::size_of::<ParamCapa>(),
                     0,
+                );
+                enc.setFragmentBytes_length_atIndex(
+                    NonNull::from(k).cast(),
+                    std::mem::size_of::<ParamCroma>(),
+                    1,
                 );
                 match tex {
                     TexCapa::Rgb(t) => {
