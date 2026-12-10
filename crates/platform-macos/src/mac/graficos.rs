@@ -418,7 +418,16 @@ pub const ALTO_SUBTITULOS: f32 = 190.0;
 pub fn subtitulos(texto: &str) -> Result<ImagenCpu, String> {
     let (w, h) = (ANCHO_SUBTITULOS as f64, ALTO_SUBTITULOS as f64);
     let pad = 36.0;
-    let todas = envolver(texto, true, 58.0, w - 2.0 * pad, 1000);
+    // Solo hace falta el final (dos líneas): partir todo el texto acumulado sería lento.
+    let total = texto.chars().count();
+    let cola: String = if total > 240 {
+        let t: String = texto.chars().skip(total - 240).collect();
+        // Empezar en una palabra entera.
+        t.split_once(' ').map(|x| x.1.to_string()).unwrap_or(t)
+    } else {
+        texto.to_string()
+    };
+    let todas = envolver(&cola, true, 58.0, w - 2.0 * pad, 1000);
     let lineas = &todas[todas.len().saturating_sub(2)..];
     let alto_linea = 80.0;
     let mut hoja = Hoja::nueva(w as usize, h as usize);

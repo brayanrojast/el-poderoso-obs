@@ -13,7 +13,7 @@ use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, MainThreadMarker};
 use objc2_av_foundation::{
     AVMediaTypeAudio, AVMediaTypeVideo, AVMutableAudioMix, AVMutableAudioMixInputParameters,
-    AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemVideoOutput,
+    AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput,
     AVPlayerTimeControlStatus, AVURLAsset,
 };
 use objc2_core_audio_types::{
@@ -38,7 +38,7 @@ pub const EXTENSIONES: &[&str] = &["mp4", "mov", "m4v"];
 /// Lo que solo se puede usar en el hilo principal.
 struct Jugador {
     player: Retained<AVPlayer>,
-    _item: Retained<AVPlayerItem>,
+    item: Retained<AVPlayerItem>,
 }
 // SAFETY: solo se usa dentro de `en_principal` (con MainThreadMarker) o se suelta en el hilo principal.
 unsafe impl Send for Jugador {}
@@ -60,6 +60,8 @@ struct Compartido {
     escuchar: Arc<AtomicBool>,
     /// Ya terminó y está esperando volver a empezar (para no pedirlo dos veces).
     reiniciando: AtomicBool,
+    /// Ya se pidió el primer cuadro (un «seek» a 0 cuando el video está listo).
+    preparado: AtomicBool,
     error: Mutex<Option<String>>,
 }
 
@@ -131,6 +133,7 @@ impl Video {
             bucle: AtomicBool::new(false),
             escuchar: Arc::new(AtomicBool::new(false)),
             reiniciando: AtomicBool::new(false),
+            preparado: AtomicBool::new(false),
             error: Mutex::new(None),
         });
         let c2 = c.clone();
@@ -217,6 +220,24 @@ impl Video {
             if let Ok(g) = self.c.jugador.lock() {
                 if let Some(j) = g.as_ref() {
                     unsafe {
+                        let estado_item = j.item.status();
+                        if estado_item == AVPlayerItemStatus::ReadyToPlay
+                            && !self.c.preparado.swap(true, Ordering::Relaxed)
+                        {
+                            // Con el video pausado, un seek hace que entregue el primer cuadro.
+                            j.player.seekToTime_toleranceBefore_toleranceAfter(
+                                tiempo(0),
+                                tiempo(0),
+                                tiempo(0),
+                            );
+                        }
+                        if estado_item == AVPlayerItemStatus::Failed {
+                            if let Ok(mut err) = self.c.error.lock() {
+                                if err.is_none() {
+                                    *err = Some("macOS no puede reproducir este video".into());
+                                }
+                            }
+                        }
                         e.posicion_ms = a_ms(j.player.currentTime()).min(e.duracion_ms);
                         e.reproduciendo =
                             j.player.timeControlStatus() != AVPlayerTimeControlStatus::Paused;
@@ -375,10 +396,7 @@ fn crear(
         *g = Some(Salida(salida));
     }
     if let Ok(mut g) = c.jugador.lock() {
-        *g = Some(Jugador {
-            player,
-            _item: item,
-        });
+        *g = Some(Jugador { player, item });
     }
     log::info!(
         "Video abierto: {} s",
