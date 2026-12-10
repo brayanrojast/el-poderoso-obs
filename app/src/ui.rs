@@ -28,6 +28,7 @@ pub enum Pendiente {
     ElegirCamara(Vec<InfoDispositivo>, Receiver<Option<usize>>),
     ElegirMicrofono(Vec<InfoDispositivo>, Receiver<Option<usize>>),
     Texto(Option<u64>, Receiver<Option<Vec<String>>>),
+    Navegador(Option<u64>, Receiver<Option<Vec<String>>>),
     PresetDestino(Receiver<Option<usize>>),
     FormDestino(Option<u64>, Lienzo, Receiver<Option<Vec<String>>>),
     BorrarDestino(u64, Receiver<bool>),
@@ -530,6 +531,13 @@ impl Estudio {
                 }
                 None
             }
+            Pendiente::Navegador(id, rx) => {
+                let r = recibir!(rx, Pendiente::Navegador(id, rx));
+                if let Some(v) = r {
+                    self.aplicar_navegador(id, &v, cx);
+                }
+                None
+            }
             Pendiente::PresetDestino(rx) => {
                 let r = recibir!(rx, Pendiente::PresetDestino(rx));
                 if let Some(i) = r {
@@ -654,6 +662,7 @@ impl Estudio {
             2 => self.pedir_camara(),
             3 => self.pedir_imagen(cx),
             4 => self.pedir_texto(None),
+            5 => self.pedir_navegador(None),
             _ => {}
         }
     }
@@ -1038,6 +1047,73 @@ impl Estudio {
             if id.is_some() { "Guardar" } else { "Agregar" },
         );
         self.pendientes.push(Pendiente::Texto(id, rx));
+    }
+
+    /// Nueva fuente de navegador (`id` = None) o edición de una existente.
+    pub fn pedir_navegador(&mut self, id: Option<u64>) {
+        let actual = id
+            .and_then(|i| self.proyecto.escena().capas.iter().find(|c| c.id == i))
+            .and_then(|c| match &c.fuente {
+                Fuente::Navegador { url, ancho, alto } => Some((url.clone(), *ancho, *alto)),
+                _ => None,
+            })
+            .unwrap_or((String::new(), 800, 600));
+        let rx = dialogos::pedir(
+            if id.is_some() {
+                "Editar navegador"
+            } else {
+                "Agregar navegador"
+            },
+            "Pega la dirección de tus alertas o del chat (StreamElements, Streamlabs, el chat emergente de Twitch o YouTube…). El fondo de la página queda transparente.",
+            vec![
+                Campo::texto("Dirección", &actual.0, "https://"),
+                Campo::texto("Ancho", &actual.1.to_string(), "800"),
+                Campo::texto("Alto", &actual.2.to_string(), "600"),
+            ],
+            if id.is_some() { "Guardar" } else { "Agregar" },
+        );
+        self.pendientes.push(Pendiente::Navegador(id, rx));
+    }
+
+    fn aplicar_navegador(&mut self, id: Option<u64>, v: &[String], cx: &mut Context<Self>) {
+        let url = v[0].trim().to_string();
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            self.avisar("La dirección debe empezar con https://");
+            self.refrescar(cx);
+            return;
+        }
+        let ancho = v[1].trim().parse::<u32>().unwrap_or(800).clamp(100, 3840);
+        let alto = v[2].trim().parse::<u32>().unwrap_or(600).clamp(100, 2160);
+        // El nombre visible es solo el dominio: la dirección completa puede llevar un token.
+        let nombre = platform_macos::navegador::dominio(&url);
+        let fuente = Fuente::Navegador { url, ancho, alto };
+        match id {
+            Some(i) => {
+                if let Some(c) = self.proyecto.capa_mut(i) {
+                    c.fuente = fuente;
+                    c.nombre = nombre;
+                }
+                self.cambio(cx);
+            }
+            None => self.agregar_capa(
+                nombre,
+                fuente,
+                Rect {
+                    x: 0.6,
+                    y: 0.05,
+                    w: 0.36,
+                    h: 0.5,
+                },
+                Rect {
+                    x: 0.05,
+                    y: 0.55,
+                    w: 0.9,
+                    h: 0.35,
+                },
+                ancho as f32 / alto as f32,
+                cx,
+            ),
+        }
     }
 
     fn aplicar_texto(&mut self, id: Option<u64>, v: &[String], cx: &mut Context<Self>) {

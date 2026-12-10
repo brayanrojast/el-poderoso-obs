@@ -6,6 +6,7 @@ use super::compositor::{CapaDibujo, Compositor, Lienzo as LienzoGpu, OrigenCapa,
 use super::encoder_video::EncoderVideo;
 use super::entrada_audio::EntradaAudio;
 use super::gpu::Gpu;
+use super::navegador::{self, Navegador};
 use super::pantalla::Captura;
 use super::ranura::Ranura;
 use super::texturas::{self, ImagenCpu};
@@ -35,6 +36,17 @@ pub enum ClaveFuente {
         color: u32,
         fondo: Option<u32>,
     },
+    Navegador(UrlPrivada, u32, u32),
+}
+
+/// URL que no se muestra completa en los logs (lleva tokens de alertas o chat).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct UrlPrivada(pub String);
+
+impl std::fmt::Debug for UrlPrivada {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/…", navegador::dominio(&self.0))
+    }
 }
 
 impl ClaveFuente {
@@ -55,6 +67,9 @@ impl ClaveFuente {
                 color: *color,
                 fondo: *fondo,
             },
+            Fuente::Navegador { url, ancho, alto } => {
+                ClaveFuente::Navegador(UrlPrivada(url.clone()), *ancho, *alto)
+            }
         }
     }
 }
@@ -63,6 +78,7 @@ enum Viva {
     Captura(Captura),
     Av(SesionAv),
     Imagen(Arc<ImagenCpu>),
+    Navegador(Navegador),
 }
 
 /// Estado de una fuente para la interfaz.
@@ -85,6 +101,7 @@ impl Fuentes {
             Viva::Captura(x) => x.ranura.tomar().map(OrigenCapa::Pixel),
             Viva::Av(x) => x.ranura.tomar().map(OrigenCapa::Pixel),
             Viva::Imagen(i) => Some(OrigenCapa::Imagen(i.clone())),
+            Viva::Navegador(n) => n.imagen().map(OrigenCapa::Imagen),
         }
     }
 
@@ -93,6 +110,7 @@ impl Fuentes {
             Viva::Captura(x) => x.ranura.aspecto(),
             Viva::Av(x) => x.ranura.aspecto(),
             Viva::Imagen(i) => Some(i.ancho as f32 / i.alto.max(1) as f32),
+            Viva::Navegador(n) => Some(n.aspecto()),
         }
     }
 }
@@ -639,6 +657,9 @@ fn hilo_fuentes(
                     fondo,
                 } => texturas::renderizar_texto(texto, *tamano as f32 / 10.0, *color, *fondo)
                     .map(|i| Viva::Imagen(Arc::new(i))),
+                ClaveFuente::Navegador(url, ancho, alto) => {
+                    Navegador::abrir(&url.0, *ancho, *alto).map(Viva::Navegador)
+                }
             };
             let mut g = fuentes.lock().unwrap();
             match r {

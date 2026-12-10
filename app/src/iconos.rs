@@ -26,6 +26,7 @@ static ICONOS: &[(&str, &[u8])] = iconos!(
     "espejo",
     "eye-off",
     "eye",
+    "globe",
     "folder-open",
     "image",
     "layers",

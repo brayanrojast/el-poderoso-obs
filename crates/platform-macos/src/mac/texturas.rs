@@ -57,17 +57,22 @@ pub fn cargar_imagen(ruta: &str) -> Result<ImagenCpu, String> {
         .ok_or_else(|| format!("no se pudo abrir {ruta}"))?;
     let cg = unsafe { img.CGImageForProposedRect_context_hints(ptr::null_mut(), None, None) }
         .ok_or("formato de imagen no soportado")?;
-    let cg: &CGImage = &cg;
+    de_cgimage(&cg, 4096).ok_or_else(|| "no se pudo crear el contexto".to_string())
+}
+
+/// Rasteriza una CGImage en BGRA premultiplicado, reducida si pasa de `max` píxeles por lado.
+pub fn de_cgimage(cg: &CGImage, max: usize) -> Option<ImagenCpu> {
     let (mut w, mut h) = (CGImage::width(Some(cg)), CGImage::height(Some(cg)));
-    // Límite de textura razonable.
-    let max = 4096usize;
+    if w == 0 || h == 0 {
+        return None;
+    }
     if w > max || h > max {
         let f = max as f64 / w.max(h) as f64;
         w = ((w as f64 * f) as usize).max(1);
         h = ((h as f64 * f) as usize).max(1);
     }
     let mut datos = vec![0u8; w * h * 4];
-    let ctx = contexto(w, h, &mut datos).ok_or("no se pudo crear el contexto")?;
+    let ctx = contexto(w, h, &mut datos)?;
     CGContext::draw_image(
         Some(&ctx),
         CGRect {
@@ -80,7 +85,7 @@ pub fn cargar_imagen(ruta: &str) -> Result<ImagenCpu, String> {
         Some(cg),
     );
     drop(ctx);
-    Ok(ImagenCpu {
+    Some(ImagenCpu {
         ancho: w,
         alto: h,
         bgra: datos,

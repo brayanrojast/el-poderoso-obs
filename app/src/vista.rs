@@ -294,6 +294,7 @@ fn icono_fuente(f: &Fuente) -> &'static str {
         Fuente::Camara { .. } => "video",
         Fuente::Imagen { .. } => "image",
         Fuente::Texto { .. } => "type",
+        Fuente::Navegador { .. } => "globe",
     }
 }
 
@@ -543,12 +544,13 @@ impl Estudio {
             );
         match em {
             Emergente::Fuentes(p) => {
-                let tipos: [(&'static str, &'static str, &'static str); 5] = [
+                let tipos: [(&'static str, &'static str, &'static str); 6] = [
                     ("monitor", "Pantalla", "Todo lo que se ve en un monitor"),
                     ("app-window", "Ventana", "Solo una app"),
                     ("video", "Cámara", "Webcam o cámara externa"),
                     ("image", "Imagen", "PNG o JPG: logos, marcos, fondos"),
                     ("type", "Texto", "Títulos y avisos"),
+                    ("globe", "Navegador", "Alertas, chat o cualquier página web"),
                 ];
                 let menu = caja_menu(t, 270.)
                     .child(
@@ -1626,10 +1628,11 @@ impl Estudio {
 
     fn col_fuentes(&self, t: &Tema, cx: &Oyente) -> Div {
         let sel = self.seleccion;
-        let es_texto = sel
+        let fuente_sel = sel
             .and_then(|id| self.proyecto.escena().capas.iter().find(|c| c.id == id))
-            .map(|c| matches!(c.fuente, Fuente::Texto { .. }))
-            .unwrap_or(false);
+            .map(|c| &c.fuente);
+        let es_texto = matches!(fuente_sel, Some(Fuente::Texto { .. }));
+        let es_navegador = matches!(fuente_sel, Some(Fuente::Navegador { .. }));
         let atenuar = |b: Stateful<Div>| b.when(sel.is_none(), |d| d.opacity(0.35));
         let acciones = vec![
             icono_boton(t, "add-fuente", "plus")
@@ -1665,6 +1668,8 @@ impl Estudio {
                     if let Some(id) = this.seleccion {
                         if es_texto {
                             this.pedir_texto(Some(id))
+                        } else if es_navegador {
+                            this.pedir_navegador(Some(id))
                         } else {
                             this.pedir_renombrar_capa(id)
                         }

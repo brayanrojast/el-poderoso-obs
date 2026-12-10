@@ -106,6 +106,12 @@ pub enum Fuente {
         color: u32,
         fondo: Option<u32>,
     },
+    /// Página web (alertas, chat). La URL puede llevar un token privado: no escribirla en logs.
+    Navegador {
+        url: String,
+        ancho: u32,
+        alto: u32,
+    },
 }
 
 impl Fuente {
@@ -116,6 +122,7 @@ impl Fuente {
             Fuente::Camara { .. } => "◉",
             Fuente::Imagen { .. } => "▨",
             Fuente::Texto { .. } => "T",
+            Fuente::Navegador { .. } => "◍",
         }
     }
 
@@ -126,6 +133,7 @@ impl Fuente {
             Fuente::Camara { .. } => "Cámara",
             Fuente::Imagen { .. } => "Imagen",
             Fuente::Texto { .. } => "Texto",
+            Fuente::Navegador { .. } => "Navegador",
         }
     }
 }

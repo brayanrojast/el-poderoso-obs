@@ -8,6 +8,7 @@ pub mod entrada_audio;
 pub mod gpu;
 pub mod llavero;
 pub mod motor;
+pub mod navegador;
 pub mod pantalla;
 pub mod permisos;
 pub mod ranura;
