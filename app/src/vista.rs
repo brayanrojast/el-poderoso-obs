@@ -545,7 +545,7 @@ impl Estudio {
             );
         match em {
             Emergente::Fuentes(p) => {
-                let tipos: [(&'static str, &'static str, &'static str); 7] = [
+                let tipos: [(&'static str, &'static str, &'static str); 8] = [
                     ("monitor", "Pantalla", "Todo lo que se ve en un monitor"),
                     ("app-window", "Ventana", "Solo una app"),
                     ("video", "Cámara", "Webcam o cámara externa"),
@@ -553,6 +553,11 @@ impl Estudio {
                     ("type", "Texto", "Títulos y avisos"),
                     ("globe", "Navegador", "Alertas, chat o cualquier página web"),
                     ("presentation", "Presentación", "PDF, PowerPoint o Keynote"),
+                    (
+                        "message-square",
+                        "Chat",
+                        "De tu directo de YouTube o Twitch",
+                    ),
                 ];
                 let menu = caja_menu(t, 270.)
                     .child(

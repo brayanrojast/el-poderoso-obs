@@ -37,7 +37,7 @@ pub enum ClaveFuente {
         color: u32,
         fondo: Option<u32>,
     },
-    Navegador(UrlPrivada, u32, u32),
+    Navegador(UrlPrivada, u32, u32, String),
     Presentacion(String),
 }
 
@@ -69,9 +69,12 @@ impl ClaveFuente {
                 color: *color,
                 fondo: *fondo,
             },
-            Fuente::Navegador { url, ancho, alto } => {
-                ClaveFuente::Navegador(UrlPrivada(url.clone()), *ancho, *alto)
-            }
+            Fuente::Navegador {
+                url,
+                ancho,
+                alto,
+                css,
+            } => ClaveFuente::Navegador(UrlPrivada(url.clone()), *ancho, *alto, css.clone()),
             Fuente::Presentacion { ruta, .. } => ClaveFuente::Presentacion(ruta.clone()),
         }
     }
@@ -715,8 +718,8 @@ fn hilo_fuentes(
                     fondo,
                 } => texturas::renderizar_texto(texto, *tamano as f32 / 10.0, *color, *fondo)
                     .map(|i| Viva::Imagen(Arc::new(i))),
-                ClaveFuente::Navegador(url, ancho, alto) => {
-                    Navegador::abrir(&url.0, *ancho, *alto).map(Viva::Navegador)
+                ClaveFuente::Navegador(url, ancho, alto, css) => {
+                    Navegador::abrir(&url.0, *ancho, *alto, css).map(Viva::Navegador)
                 }
             };
             let mut g = fuentes.lock().unwrap();

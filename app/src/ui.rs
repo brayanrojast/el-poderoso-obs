@@ -29,6 +29,7 @@ pub enum Pendiente {
     ElegirMicrofono(Vec<InfoDispositivo>, Receiver<Option<usize>>),
     Texto(Option<u64>, Receiver<Option<Vec<String>>>),
     Navegador(Option<u64>, Receiver<Option<Vec<String>>>),
+    Chat(Receiver<Option<Vec<String>>>),
     PresetDestino(Receiver<Option<usize>>),
     FormDestino(Option<u64>, Lienzo, Receiver<Option<Vec<String>>>),
     BorrarDestino(u64, Receiver<bool>),
@@ -577,6 +578,13 @@ impl Estudio {
                 }
                 None
             }
+            Pendiente::Chat(rx) => {
+                let r = recibir!(rx, Pendiente::Chat(rx));
+                if let Some(v) = r {
+                    self.aplicar_chat(&v[0], cx);
+                }
+                None
+            }
             Pendiente::Navegador(id, rx) => {
                 let r = recibir!(rx, Pendiente::Navegador(id, rx));
                 if let Some(v) = r {
@@ -710,6 +718,7 @@ impl Estudio {
             4 => self.pedir_texto(None),
             5 => self.pedir_navegador(None),
             6 => self.pedir_presentacion(cx),
+            7 => self.pedir_chat(),
             _ => {}
         }
     }
@@ -1164,6 +1173,49 @@ impl Estudio {
         .detach();
     }
 
+    pub fn pedir_chat(&mut self) {
+        let rx = dialogos::pedir(
+            "Agregar chat",
+            "Pega el link de tu directo de YouTube (o de YouTube Studio) o el de tu canal de Twitch. El chat aparece con fondo transparente y letra grande.",
+            vec![Campo::texto("Link del directo o canal", "", "https://www.youtube.com/watch?v=…")],
+            "Agregar",
+        );
+        self.pendientes.push(Pendiente::Chat(rx));
+    }
+
+    fn aplicar_chat(&mut self, entrada: &str, cx: &mut Context<Self>) {
+        let Some(chat) = obs_core::chat::reconocer(entrada) else {
+            self.avisar(
+                "No reconocí el link. Pega el de tu directo de YouTube o tu canal de Twitch",
+            );
+            self.refrescar(cx);
+            return;
+        };
+        self.agregar_capa(
+            chat.nombre(),
+            Fuente::Navegador {
+                url: chat.url(),
+                ancho: 420,
+                alto: 720,
+                css: chat.css().to_string(),
+            },
+            Rect {
+                x: 0.72,
+                y: 0.08,
+                w: 0.26,
+                h: 0.84,
+            },
+            Rect {
+                x: 0.04,
+                y: 0.5,
+                w: 0.92,
+                h: 0.3,
+            },
+            420.0 / 720.0,
+            cx,
+        );
+    }
+
     /// Pasa de página en la presentación elegida (o la visible de más arriba).
     pub fn pagina(&mut self, delta: i32, cx: &mut Context<Self>) {
         let Some(id) = self.proyecto.presentacion_activa(self.seleccion) else {
@@ -1203,7 +1255,9 @@ impl Estudio {
         let actual = id
             .and_then(|i| self.proyecto.escena().capas.iter().find(|c| c.id == i))
             .and_then(|c| match &c.fuente {
-                Fuente::Navegador { url, ancho, alto } => Some((url.clone(), *ancho, *alto)),
+                Fuente::Navegador {
+                    url, ancho, alto, ..
+                } => Some((url.clone(), *ancho, *alto)),
                 _ => None,
             })
             .unwrap_or((String::new(), 800, 600));
@@ -1235,18 +1289,32 @@ impl Estudio {
         let alto = v[2].trim().parse::<u32>().unwrap_or(600).clamp(100, 2160);
         // El nombre visible es solo el dominio: la dirección completa puede llevar un token.
         let nombre = platform_macos::navegador::dominio(&url);
-        let fuente = Fuente::Navegador { url, ancho, alto };
         match id {
             Some(i) => {
                 if let Some(c) = self.proyecto.capa_mut(i) {
-                    c.fuente = fuente;
+                    // Al editar se conserva el CSS (el del chat, por ejemplo).
+                    let css = match &c.fuente {
+                        Fuente::Navegador { css, .. } => css.clone(),
+                        _ => String::new(),
+                    };
+                    c.fuente = Fuente::Navegador {
+                        url,
+                        ancho,
+                        alto,
+                        css,
+                    };
                     c.nombre = nombre;
                 }
                 self.cambio(cx);
             }
             None => self.agregar_capa(
                 nombre,
-                fuente,
+                Fuente::Navegador {
+                    url,
+                    ancho,
+                    alto,
+                    css: String::new(),
+                },
                 Rect {
                     x: 0.6,
                     y: 0.05,

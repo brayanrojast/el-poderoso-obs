@@ -116,6 +116,9 @@ pub enum Fuente {
         url: String,
         ancho: u32,
         alto: u32,
+        /// CSS que se agrega a la página (p. ej. para dejar el chat transparente).
+        #[serde(default)]
+        css: String,
     },
 }
 

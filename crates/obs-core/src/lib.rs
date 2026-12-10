@@ -3,6 +3,7 @@
 pub mod aac;
 pub mod amf0;
 pub mod audio;
+pub mod chat;
 pub mod clock;
 pub mod diagnostico;
 pub mod flv;

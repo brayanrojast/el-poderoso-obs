@@ -14,7 +14,7 @@ use objc2_foundation::{
     NSError, NSNumber, NSObjectNSKeyValueCoding, NSPoint, NSRect, NSSize, NSString, NSTimer,
     NSURLRequest, NSURL,
 };
-use objc2_web_kit::{WKWebView, WKWebViewConfiguration};
+use objc2_web_kit::{WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -47,7 +47,8 @@ pub fn dominio(url: &str) -> String {
 }
 
 impl Navegador {
-    pub fn abrir(url: &str, ancho: u32, alto: u32) -> Result<Navegador, String> {
+    /// `css`: estilos que se agregan a la página al cargar (vacío = ninguno).
+    pub fn abrir(url: &str, ancho: u32, alto: u32, css: &str) -> Result<Navegador, String> {
         let url = url.trim().to_string();
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err("la dirección debe empezar con https://".into());
@@ -59,12 +60,13 @@ impl Navegador {
             ocupada: AtomicBool::new(false),
         });
         let c = compartido.clone();
+        let css = css.to_string();
         let sitio = dominio(&url);
         DispatchQueue::main().exec_async(move || {
             let Some(mtm) = MainThreadMarker::new() else {
                 return;
             };
-            if let Err(e) = crear(mtm, &url, ancho, alto, c) {
+            if let Err(e) = crear(mtm, &url, ancho, alto, &css, c) {
                 log::warn!("Navegador ({}): {e}", dominio(&url));
             }
         });
@@ -98,6 +100,7 @@ fn crear(
     url: &str,
     ancho: u32,
     alto: u32,
+    css: &str,
     c: Arc<Compartido>,
 ) -> Result<(), String> {
     let marco = NSRect::new(
@@ -124,6 +127,22 @@ fn crear(
     ventana.setFrameOrigin(NSPoint::new(-30000.0, -30000.0));
 
     let config = unsafe { WKWebViewConfiguration::new(mtm) };
+    if !css.trim().is_empty() {
+        // Se agrega una hoja de estilos al terminar de cargar (y se vuelve a poner si la página la quita).
+        let js = format!(
+            "(function(){{var css={};function poner(){{if(document.getElementById('poderoso-css'))return;var s=document.createElement('style');s.id='poderoso-css';s.textContent=css;(document.head||document.documentElement).appendChild(s);}}poner();new MutationObserver(poner).observe(document.documentElement,{{childList:true,subtree:true}});}})();",
+            texto_js(css)
+        );
+        let script = unsafe {
+            WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(&js),
+                WKUserScriptInjectionTime::AtDocumentEnd,
+                false,
+            )
+        };
+        unsafe { config.userContentController().addUserScript(&script) };
+    }
     let web =
         unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), marco, &config) };
     // Fondo transparente (las páginas de alertas lo esperan).
@@ -172,6 +191,24 @@ fn crear(
         unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(1.0 / FPS, true, &tick) };
     // El temporizador queda en el run loop principal (que lo retiene) hasta invalidate().
     Ok(())
+}
+
+/// Texto como literal de JavaScript (entre comillas, escapado).
+fn texto_js(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => {}
+            '<' => o.push_str("\\u003c"),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
 }
 
 fn foto(img: &NSImage) -> Option<ImagenCpu> {
