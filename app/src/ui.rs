@@ -33,8 +33,6 @@ pub enum Pendiente {
     RenombrarEscena(usize, Receiver<Option<Vec<String>>>),
     BorrarEscena(usize, Receiver<bool>),
     RenombrarCapa(u64, Receiver<Option<Vec<String>>>),
-    TipoFuente(Receiver<Option<usize>>),
-    Calidad(Receiver<Option<usize>>),
 }
 
 /// Plataformas sugeridas al agregar un destino.
@@ -64,6 +62,16 @@ pub const PRESETS: &[(&str, &str, Lienzo)] = &[
     ("Otro servidor (16:9)", "", Lienzo::Horizontal),
     ("Otro servidor vertical (9:16)", "", Lienzo::Vertical),
 ];
+
+/// Menú o ventana flotante dentro de la app.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Emergente {
+    /// Menú de tipos de fuente, abierto en ese punto.
+    Fuentes(Point<Pixels>),
+    /// Menú de calidades, abierto en ese punto.
+    Calidad(Point<Pixels>),
+    AcercaDe,
+}
 
 #[derive(Clone, Copy)]
 pub enum ModoArrastre {
@@ -103,6 +111,9 @@ pub struct Estudio {
     tics: u32,
     pub vista_lienzos: Option<gpui::Entity<crate::vista::VistaLienzos>>,
     pub vista_panel: Option<gpui::Entity<crate::vista::VistaPanel>>,
+    pub emergente: Option<Emergente>,
+    /// Último toque de Transmitir/Grabar, para ignorar dobles clics.
+    ultimo_toque: Option<Instant>,
 }
 
 impl Estudio {
@@ -192,6 +203,8 @@ impl Estudio {
             uso: medir_uso(),
             ultimo_minuto_log: 0,
             tics: 0,
+            emergente: None,
+            ultimo_toque: None,
             vista_lienzos,
             vista_panel,
         }
@@ -533,31 +546,6 @@ impl Estudio {
                 }
                 None
             }
-            Pendiente::TipoFuente(rx) => {
-                let r = recibir!(rx, Pendiente::TipoFuente(rx));
-                match r {
-                    Some(0) => self.pedir_pantalla(),
-                    Some(1) => self.pedir_ventana(),
-                    Some(2) => self.pedir_camara(),
-                    Some(3) => self.pedir_imagen(cx),
-                    Some(4) => self.pedir_texto(None),
-                    _ => {}
-                }
-                None
-            }
-            Pendiente::Calidad(rx) => {
-                let r = recibir!(rx, Pendiente::Calidad(rx));
-                if let Some((_, w, h, fps, kbps)) = r.and_then(|i| CALIDADES.get(i)).copied() {
-                    let a = &mut self.proyecto.ajustes;
-                    a.ancho = w;
-                    a.alto = h;
-                    a.fps = fps;
-                    a.bitrate_kbps = kbps;
-                    a.bitrate_vertical_kbps = kbps * 3 / 4;
-                    self.cambio(cx);
-                }
-                None
-            }
             Pendiente::RenombrarCapa(id, rx) => {
                 let r = recibir!(rx, Pendiente::RenombrarCapa(id, rx));
                 if let Some(v) = r {
@@ -618,36 +606,96 @@ impl Estudio {
     }
 
     /// Menú «+» de fuentes.
-    pub fn pedir_fuente(&mut self) {
-        let ops = vec![
-            "🖥  Pantalla".to_string(),
-            "▢  Ventana".to_string(),
-            "◉  Cámara".to_string(),
-            "▣  Imagen".to_string(),
-            "T  Texto".to_string(),
-        ];
-        let rx = dialogos::elegir(
-            "Agregar fuente",
-            "¿Qué quieres agregar a la escena?",
-            ops,
-            "Siguiente",
-        );
-        self.pendientes.push(Pendiente::TipoFuente(rx));
+    /// Agrega una fuente del tipo elegido (0 pantalla, 1 ventana, 2 cámara, 3 imagen, 4 texto).
+    pub fn agregar_tipo(&mut self, i: usize, cx: &mut Context<Self>) {
+        match i {
+            0 => self.pedir_pantalla(),
+            1 => self.pedir_ventana(),
+            2 => self.pedir_camara(),
+            3 => self.pedir_imagen(cx),
+            4 => self.pedir_texto(None),
+            _ => {}
+        }
     }
 
-    pub fn pedir_calidad(&mut self) {
-        if self.inicio_vivo.is_some() || self.inicio_grabacion.is_some() {
+    pub fn usar_calidad(&mut self, i: usize, cx: &mut Context<Self>) {
+        if let Some((_, w, h, fps, kbps)) = CALIDADES.get(i).copied() {
+            let a = &mut self.proyecto.ajustes;
+            a.ancho = w;
+            a.alto = h;
+            a.fps = fps;
+            a.bitrate_kbps = kbps;
+            a.bitrate_vertical_kbps = kbps * 3 / 4;
+            self.cambio(cx);
+        }
+    }
+
+    /// Índice de la calidad que coincide con los ajustes actuales.
+    pub fn calidad_actual(&self) -> Option<usize> {
+        let a = &self.proyecto.ajustes;
+        CALIDADES
+            .iter()
+            .position(|c| (c.1, c.2, c.3, c.4) == (a.ancho, a.alto, a.fps, a.bitrate_kbps))
+    }
+
+    pub fn abrir_emergente(&mut self, e: Emergente, cx: &mut Context<Self>) {
+        if matches!(e, Emergente::Calidad(_))
+            && (self.inicio_vivo.is_some() || self.inicio_grabacion.is_some())
+        {
             self.avisar("Detén la transmisión y la grabación para cambiar la calidad");
+        } else {
+            self.emergente = if self.emergente == Some(e) {
+                None
+            } else {
+                Some(e)
+            };
+        }
+        self.refrescar(cx);
+    }
+
+    pub fn cerrar_emergente(&mut self, cx: &mut Context<Self>) {
+        if self.emergente.take().is_some() {
+            self.refrescar(cx);
+        }
+    }
+
+    pub fn ir_a_escena(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.proyecto.escenas.len() && i != self.proyecto.escena_activa {
+            self.proyecto.escena_activa = i;
+            self.seleccion = None;
+            self.cambio(cx);
+        }
+    }
+
+    pub fn alternar_vertical(&mut self, cx: &mut Context<Self>) {
+        if self.inicio_vivo.is_some() || self.inicio_grabacion.is_some() {
+            self.avisar("Detén la transmisión y la grabación para cambiar el lienzo vertical");
+            self.refrescar(cx);
             return;
         }
-        let ops = CALIDADES.iter().map(|c| c.0.to_string()).collect();
-        let rx = dialogos::elegir(
-            "Calidad",
-            "Resolución, fotogramas y bitrate del video.",
-            ops,
-            "Usar",
-        );
-        self.pendientes.push(Pendiente::Calidad(rx));
+        self.proyecto.ajustes.vertical_activo = !self.proyecto.ajustes.vertical_activo;
+        self.cambio(cx);
+    }
+
+    pub fn abrir_grabaciones(&mut self, cx: &mut Context<Self>) {
+        let c = almacen::carpeta_grabaciones(&self.proyecto);
+        let _ = std::fs::create_dir_all(&c);
+        match &self.ultima_grabacion {
+            Some(r) => cx.reveal_path(r),
+            None => cx.open_url(&format!("file://{}", c.display())),
+        }
+    }
+
+    /// Ignora un segundo toque de Transmitir/Grabar en menos de un segundo (doble clic).
+    fn toque_repetido(&mut self) -> bool {
+        let ahora = Instant::now();
+        let repetido = self
+            .ultimo_toque
+            .is_some_and(|t| ahora.duration_since(t) < Duration::from_millis(1000));
+        if !repetido {
+            self.ultimo_toque = Some(ahora);
+        }
+        repetido
     }
 
     pub fn pedir_pantalla(&mut self) {
@@ -988,6 +1036,9 @@ impl Estudio {
 
     pub fn alternar_transmision(&mut self, cx: &mut Context<Self>) {
         let Some(m) = self.motor.clone() else { return };
+        if self.toque_repetido() {
+            return;
+        }
         if m.transmitiendo() {
             log::info!("Transmisión detenida por el usuario");
             m.detener_transmision();
@@ -1021,6 +1072,9 @@ impl Estudio {
 
     pub fn alternar_grabacion(&mut self, cx: &mut Context<Self>) {
         let Some(m) = self.motor.clone() else { return };
+        if self.toque_repetido() {
+            return;
+        }
         if m.grabando() {
             if let Some(r) = m.detener_grabacion() {
                 self.avisar(format!(

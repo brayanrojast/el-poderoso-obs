@@ -2,7 +2,9 @@
 
 mod almacen;
 mod diagnostico;
+mod iconos;
 mod logs;
+mod menu;
 mod tema;
 mod ui;
 mod updater;
@@ -26,41 +28,45 @@ fn main() {
         std::env::consts::ARCH
     );
 
-    Application::new().run(move |cx: &mut App| {
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+    Application::new()
+        .with_assets(iconos::Recursos)
+        .run(move |cx: &mut App| {
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
 
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        let act = actualizador.clone();
-        let ventana = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(1100.), px(700.))),
-                    titlebar: Some(gpui::TitlebarOptions {
-                        title: Some(obs_core::NOMBRE_APP.into()),
-                        // Barra de título propia, con los semáforos de macOS integrados.
-                        appears_transparent: true,
-                        traffic_light_position: Some(gpui::point(px(16.), px(17.))),
-                    }),
-                    ..Default::default()
-                },
-                move |_, cx| cx.new(|cx| ui::Estudio::new(act, cx)),
-            )
-            .expect("no se pudo abrir la ventana");
+            let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            let act = actualizador.clone();
+            let ventana = cx
+                .open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds)),
+                        window_min_size: Some(size(px(1100.), px(700.))),
+                        titlebar: Some(gpui::TitlebarOptions {
+                            title: Some(obs_core::NOMBRE_APP.into()),
+                            // Barra de título propia, con los semáforos de macOS integrados.
+                            appears_transparent: true,
+                            traffic_light_position: Some(gpui::point(px(16.), px(17.))),
+                        }),
+                        ..Default::default()
+                    },
+                    move |_, cx| cx.new(|cx| ui::Estudio::new(act, cx)),
+                )
+                .expect("no se pudo abrir la ventana");
 
-        // Al cerrar: detener salidas (la grabación queda cerrada bien) y aplicar la actualización descargada.
-        let al_salir = actualizador.clone();
-        cx.on_app_quit(move |cx| {
-            let _ = ventana.update(cx, |estudio, _, _| estudio.cerrar());
-            al_salir.aplicar_al_salir();
-            async {}
-        })
-        .detach();
-        cx.activate(true);
-    });
+            menu::instalar(cx, ventana);
+
+            // Al cerrar: detener salidas (la grabación queda cerrada bien) y aplicar la actualización descargada.
+            let al_salir = actualizador.clone();
+            cx.on_app_quit(move |cx| {
+                let _ = ventana.update(cx, |estudio, _, _| estudio.cerrar());
+                al_salir.aplicar_al_salir();
+                async {}
+            })
+            .detach();
+            cx.activate(true);
+        });
 }

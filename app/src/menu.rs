@@ -1,0 +1,188 @@
+//! Barra de menús de macOS y atajos de teclado.
+
+use crate::ui::{Emergente, Estudio};
+use gpui::{actions, App, KeyBinding, Menu, MenuItem, SystemMenuType, WindowHandle};
+
+actions!(
+    poderoso,
+    [
+        AcercaDe,
+        Ocultar,
+        OcultarOtras,
+        MostrarTodas,
+        Salir,
+        NuevaEscena,
+        DuplicarEscena,
+        AgregarFuente,
+        AbrirGrabaciones,
+        Transmitir,
+        Grabar,
+        Calidad,
+        LienzoVertical,
+        CambiarTema,
+        Escena1,
+        Escena2,
+        Escena3,
+        Escena4,
+        Escena5,
+        Escena6,
+        Escena7,
+        Escena8,
+        Escena9,
+        Minimizar,
+        Zoom,
+        CopiarDiagnostico,
+        AbrirRegistros,
+    ]
+);
+
+pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
+    // Acciones que no necesitan el estudio.
+    cx.on_action(|_: &Ocultar, cx| cx.hide());
+    cx.on_action(|_: &OcultarOtras, cx| cx.hide_other_apps());
+    cx.on_action(|_: &MostrarTodas, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Salir, cx| cx.quit());
+    cx.on_action(|_: &AbrirRegistros, cx| {
+        cx.open_url(&format!("file://{}", crate::logs::carpeta().display()))
+    });
+    cx.on_action(move |_: &Minimizar, cx| {
+        let _ = ventana.update(cx, |_, w, _| w.minimize_window());
+    });
+    cx.on_action(move |_: &Zoom, cx| {
+        let _ = ventana.update(cx, |_, w, _| w.zoom_window());
+    });
+
+    // Acciones del estudio.
+    macro_rules! en_estudio {
+        ($accion:ty, |$e:ident, $cx:ident| $cuerpo:expr) => {
+            cx.on_action(move |_: &$accion, app: &mut App| {
+                let _ = ventana.update(app, |$e, _, $cx| {
+                    $cuerpo;
+                });
+            });
+        };
+    }
+    en_estudio!(AcercaDe, |e, cx| e.abrir_emergente(Emergente::AcercaDe, cx));
+    en_estudio!(NuevaEscena, |e, cx| {
+        e.proyecto.agregar_escena();
+        e.seleccion = None;
+        e.cambio(cx)
+    });
+    en_estudio!(DuplicarEscena, |e, cx| {
+        e.proyecto.duplicar_escena(e.proyecto.escena_activa);
+        e.seleccion = None;
+        e.cambio(cx)
+    });
+    en_estudio!(AgregarFuente, |e, cx| e.abrir_emergente(
+        Emergente::Fuentes(gpui::point(gpui::px(360.), gpui::px(380.))),
+        cx
+    ));
+    en_estudio!(AbrirGrabaciones, |e, cx| e.abrir_grabaciones(cx));
+    en_estudio!(Transmitir, |e, cx| e.alternar_transmision(cx));
+    en_estudio!(Grabar, |e, cx| e.alternar_grabacion(cx));
+    en_estudio!(Calidad, |e, cx| e.abrir_emergente(
+        Emergente::Calidad(gpui::point(gpui::px(1100.), gpui::px(420.))),
+        cx
+    ));
+    en_estudio!(LienzoVertical, |e, cx| e.alternar_vertical(cx));
+    en_estudio!(CambiarTema, |e, cx| e.alternar_tema(cx));
+    en_estudio!(CopiarDiagnostico, |e, cx| e.copiar_diagnostico(cx));
+    en_estudio!(Escena1, |e, cx| e.ir_a_escena(0, cx));
+    en_estudio!(Escena2, |e, cx| e.ir_a_escena(1, cx));
+    en_estudio!(Escena3, |e, cx| e.ir_a_escena(2, cx));
+    en_estudio!(Escena4, |e, cx| e.ir_a_escena(3, cx));
+    en_estudio!(Escena5, |e, cx| e.ir_a_escena(4, cx));
+    en_estudio!(Escena6, |e, cx| e.ir_a_escena(5, cx));
+    en_estudio!(Escena7, |e, cx| e.ir_a_escena(6, cx));
+    en_estudio!(Escena8, |e, cx| e.ir_a_escena(7, cx));
+    en_estudio!(Escena9, |e, cx| e.ir_a_escena(8, cx));
+
+    cx.bind_keys([
+        KeyBinding::new("cmd-h", Ocultar, None),
+        KeyBinding::new("alt-cmd-h", OcultarOtras, None),
+        KeyBinding::new("cmd-q", Salir, None),
+        KeyBinding::new("cmd-n", NuevaEscena, None),
+        KeyBinding::new("cmd-d", DuplicarEscena, None),
+        KeyBinding::new("cmd-shift-a", AgregarFuente, None),
+        KeyBinding::new("cmd-shift-o", AbrirGrabaciones, None),
+        KeyBinding::new("cmd-shift-s", Transmitir, None),
+        KeyBinding::new("cmd-shift-r", Grabar, None),
+        KeyBinding::new("cmd-,", Calidad, None),
+        KeyBinding::new("cmd-shift-v", LienzoVertical, None),
+        KeyBinding::new("cmd-shift-l", CambiarTema, None),
+        KeyBinding::new("cmd-1", Escena1, None),
+        KeyBinding::new("cmd-2", Escena2, None),
+        KeyBinding::new("cmd-3", Escena3, None),
+        KeyBinding::new("cmd-4", Escena4, None),
+        KeyBinding::new("cmd-5", Escena5, None),
+        KeyBinding::new("cmd-6", Escena6, None),
+        KeyBinding::new("cmd-7", Escena7, None),
+        KeyBinding::new("cmd-8", Escena8, None),
+        KeyBinding::new("cmd-9", Escena9, None),
+        KeyBinding::new("cmd-m", Minimizar, None),
+    ]);
+
+    cx.set_menus(vec![
+        Menu {
+            name: obs_core::NOMBRE_APP.into(),
+            items: vec![
+                MenuItem::action("Acerca de El poderoso OBS", AcercaDe),
+                MenuItem::separator(),
+                MenuItem::action("Calidad y ajustes…", Calidad),
+                MenuItem::separator(),
+                MenuItem::os_submenu("Servicios", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action("Ocultar El poderoso OBS", Ocultar),
+                MenuItem::action("Ocultar otras", OcultarOtras),
+                MenuItem::action("Mostrar todas", MostrarTodas),
+                MenuItem::separator(),
+                MenuItem::action("Salir de El poderoso OBS", Salir),
+            ],
+        },
+        Menu {
+            name: "Escena".into(),
+            items: vec![
+                MenuItem::action("Nueva escena", NuevaEscena),
+                MenuItem::action("Duplicar escena", DuplicarEscena),
+                MenuItem::separator(),
+                MenuItem::action("Agregar fuente…", AgregarFuente),
+                MenuItem::separator(),
+                MenuItem::action("Escena 1", Escena1),
+                MenuItem::action("Escena 2", Escena2),
+                MenuItem::action("Escena 3", Escena3),
+                MenuItem::action("Escena 4", Escena4),
+                MenuItem::action("Escena 5", Escena5),
+            ],
+        },
+        Menu {
+            name: "Transmisión".into(),
+            items: vec![
+                MenuItem::action("Transmitir / Detener", Transmitir),
+                MenuItem::action("Grabar / Detener", Grabar),
+                MenuItem::separator(),
+                MenuItem::action("Abrir carpeta de grabaciones", AbrirGrabaciones),
+            ],
+        },
+        Menu {
+            name: "Ver".into(),
+            items: vec![
+                MenuItem::action("Lienzo vertical 9:16", LienzoVertical),
+                MenuItem::action("Tema claro / oscuro", CambiarTema),
+            ],
+        },
+        Menu {
+            name: "Ventana".into(),
+            items: vec![
+                MenuItem::action("Minimizar", Minimizar),
+                MenuItem::action("Zoom", Zoom),
+            ],
+        },
+        Menu {
+            name: "Ayuda".into(),
+            items: vec![
+                MenuItem::action("Copiar diagnóstico", CopiarDiagnostico),
+                MenuItem::action("Abrir carpeta de registros", AbrirRegistros),
+            ],
+        },
+    ]);
+}
