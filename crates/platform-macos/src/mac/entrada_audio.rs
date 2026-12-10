@@ -125,7 +125,8 @@ impl EntradaAudio {
                 self.trabajo[2 * f] = l;
                 self.trabajo[2 * f + 1] = r;
             }
-            let n = (frames * 2).min(self.productor.slots());
+            // Siempre en pares (L, R) para no cruzar los canales.
+            let n = (frames * 2).min(self.productor.slots()) & !1;
             if let Ok(mut chunk) = self.productor.write_chunk_uninit(n) {
                 let (a, b) = chunk.as_mut_slices();
                 let la = a.len();

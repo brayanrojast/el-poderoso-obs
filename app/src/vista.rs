@@ -135,6 +135,7 @@ impl Estudio {
 
     fn barra_superior(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
         let vivo = self.inicio_vivo.map(|i| ui::duracion(i.elapsed()));
+        let al_aire = self.alguno_en_vivo();
         let rec = self.inicio_grabacion.map(|i| ui::duracion(i.elapsed()));
         let (fps, ms, perdidos) = self
             .motor
@@ -191,11 +192,15 @@ impl Estudio {
                         .px_2()
                         .py_1()
                         .rounded_md()
-                        .bg(t.vivo)
+                        .bg(if al_aire { t.vivo } else { t.aviso })
                         .text_color(gpui::rgb(0xFFFFFF))
                         .font_weight(FontWeight::BOLD)
                         .text_xs()
-                        .child(format!("EN VIVO  {v}")),
+                        .child(if al_aire {
+                            format!("EN VIVO  {v}")
+                        } else {
+                            "CONECTANDO…".to_string()
+                        }),
                 )
             })
             .when_some(rec, |d, v| {

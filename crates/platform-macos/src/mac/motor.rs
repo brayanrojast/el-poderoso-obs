@@ -75,7 +75,8 @@ pub struct InfoFuente {
 #[derive(Default)]
 struct Fuentes {
     vivas: HashMap<ClaveFuente, Viva>,
-    errores: HashMap<ClaveFuente, String>,
+    /// Último error de cada fuente y cuándo pasó (para no reintentar sin pausa).
+    errores: HashMap<ClaveFuente, (String, std::time::Instant)>,
 }
 
 impl Fuentes {
@@ -150,7 +151,8 @@ pub struct Motor {
     pub estado: Arc<EstadoMotor>,
     pub destinos: Mutex<Vec<DestinoVivo>>,
     pub grabacion: Mutex<Option<(PathBuf, Arc<EstadoGrabacion>, u64)>>,
-    tx_fuentes: mpsc::Sender<Vec<ClaveFuente>>,
+    /// Se suelta al destruir el motor: así termina el hilo de fuentes.
+    tx_fuentes: Option<mpsc::Sender<Vec<ClaveFuente>>>,
     detener: Arc<AtomicBool>,
     hilos: Vec<std::thread::JoinHandle<()>>,
 }
@@ -232,7 +234,7 @@ impl Motor {
             estado,
             destinos: Mutex::new(vec![]),
             grabacion: Mutex::new(None),
-            tx_fuentes,
+            tx_fuentes: Some(tx_fuentes),
             detener,
             hilos: vec![hilo_fuentes, hilo_video],
         })
@@ -282,14 +284,16 @@ impl Motor {
             } else {
                 a.vol_sistema
             });
-        let _ = self.tx_fuentes.send(claves);
+        if let Some(tx) = &self.tx_fuentes {
+            let _ = tx.send(claves);
+        }
     }
 
     pub fn info_fuente(&self, f: &Fuente) -> InfoFuente {
         let k = ClaveFuente::de(f);
         let g = self.fuentes.lock().unwrap();
         InfoFuente {
-            error: g.errores.get(&k).cloned(),
+            error: g.errores.get(&k).map(|e| e.0.clone()),
             aspecto: g.aspecto(&k),
         }
     }
@@ -493,6 +497,7 @@ impl Drop for Motor {
         self.detener_transmision();
         self.detener_grabacion();
         self.detener.store(true, Ordering::Relaxed);
+        self.tx_fuentes = None;
         for h in self.hilos.drain(..) {
             let _ = h.join();
         }
@@ -532,8 +537,16 @@ fn hilo_fuentes(
         };
         drop(sobran);
         for k in claves {
-            let ya = fuentes.lock().unwrap().vivas.contains_key(&k);
-            if ya {
+            let (ya, reciente) = {
+                let g = fuentes.lock().unwrap();
+                let reciente = g
+                    .errores
+                    .get(&k)
+                    .map(|e| e.1.elapsed() < Duration::from_secs(5))
+                    .unwrap_or(false);
+                (g.vivas.contains_key(&k), reciente)
+            };
+            if ya || reciente {
                 continue;
             }
             let r: Result<Viva, String> = match &k {
@@ -559,7 +572,7 @@ fn hilo_fuentes(
                 }
                 Err(e) => {
                     log::warn!("Fuente {k:?}: {e}");
-                    g.errores.insert(k, e);
+                    g.errores.insert(k, (e, std::time::Instant::now()));
                 }
             }
         }

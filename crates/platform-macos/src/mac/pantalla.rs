@@ -386,7 +386,8 @@ impl Captura {
                 ranura: None,
                 audio: Some(entrada),
             },
-            false,
+            // También se registra la salida de video (se ignora): sin ella ScreenCaptureKit llena el log de errores.
+            true,
             true,
             "audio del sistema".into(),
         )

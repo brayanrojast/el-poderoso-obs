@@ -217,6 +217,22 @@ impl Estudio {
                 redibujar = true;
             }
         }
+        // Error de la grabación (disco lleno, carpeta sin permiso…): avisar y detenerla.
+        let error_rec = self.motor.as_ref().and_then(|m| {
+            m.grabacion.lock().ok().and_then(|g| {
+                g.as_ref()
+                    .and_then(|(_, e, _)| e.error.lock().ok().and_then(|x| x.clone()))
+            })
+        });
+        if let Some(e) = error_rec {
+            log::error!("Grabación: {e}");
+            if let Some(m) = &self.motor {
+                m.detener_grabacion();
+            }
+            self.inicio_grabacion = None;
+            self.avisar(format!("La grabación se detuvo: {e}"));
+            redibujar = true;
+        }
         if self.atender_pendientes(cx) {
             redibujar = true;
         }
@@ -525,7 +541,10 @@ impl Estudio {
                 return;
             }
             Permiso::SinPreguntar => {
-                permisos::pedir_av(false, |ok| log::info!("Permiso de cámara: {ok}"))
+                // Abrir la cámara antes de tener permiso la deja en negro: primero el permiso.
+                permisos::pedir_av(false, |ok| log::info!("Permiso de cámara: {ok}"));
+                self.avisar("Permite la cámara y vuelve a tocar «Cámara»");
+                return;
             }
             Permiso::Concedido => {}
         }
@@ -885,6 +904,19 @@ impl Estudio {
             self.inicio_grabacion = Some(Instant::now());
         }
         cx.notify();
+    }
+
+    /// ¿Algún destino está realmente al aire?
+    pub fn alguno_en_vivo(&self) -> bool {
+        self.motor
+            .as_ref()
+            .and_then(|m| {
+                m.destinos
+                    .lock()
+                    .ok()
+                    .map(|g| g.iter().any(|d| d.stats.estado() == EstadoDestino::EnVivo))
+            })
+            .unwrap_or(false)
     }
 
     pub fn estado_destino(&self, id: u64) -> Option<(EstadoDestino, u64, String)> {
