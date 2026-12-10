@@ -59,3 +59,29 @@ fragment float2 fs_croma(VSalida in [[stage_in]],
     float cr = (rgb.r - y) / 1.5748 + 0.5;
     return float2(cb, cr);
 }
+
+struct Yuv {
+    float rango_completo; // 1 = '420f', 0 = '420v' (16..235)
+    float bt709;          // 1 = BT.709 (HD), 0 = BT.601
+};
+
+// Cámara en su formato nativo (NV12): la conversión a RGB se hace aquí, en la GPU.
+fragment float4 fs_capa_yuv(VSalida in [[stage_in]],
+                            texture2d<float> ty [[texture(0)]],
+                            texture2d<float> tc [[texture(1)]],
+                            sampler s [[sampler(0)]],
+                            constant Yuv& p [[buffer(0)]]) {
+    float y = ty.sample(s, in.uv).r;
+    float2 c = tc.sample(s, in.uv).rg - 0.5;
+    if (p.rango_completo < 0.5) {
+        y = (y - 16.0 / 255.0) * (255.0 / 219.0);
+        c = c * (255.0 / 224.0);
+    }
+    float3 rgb;
+    if (p.bt709 > 0.5) {
+        rgb = float3(y + 1.5748 * c.y, y - 0.1873 * c.x - 0.4681 * c.y, y + 1.8556 * c.x);
+    } else {
+        rgb = float3(y + 1.402 * c.y, y - 0.344136 * c.x - 0.714136 * c.y, y + 1.772 * c.x);
+    }
+    return float4(saturate(rgb), 1.0) * in.opacidad;
+}

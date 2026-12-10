@@ -214,6 +214,7 @@ impl Estudio {
 
     fn pulso(&mut self, cx: &mut Context<Self>) {
         let mut redibujar = false;
+        self.tics = self.tics.wrapping_add(1);
         // Preview nueva.
         if let Some(m) = &self.motor {
             let f = (
@@ -228,10 +229,13 @@ impl Estudio {
             }
         }
         // Actualizador.
-        let e = self.actualizador.estado();
-        if format!("{e:?}") != format!("{:?}", self.estado_upd) {
-            self.estado_upd = e;
-            redibujar = true;
+        // Actualizador: dos veces por segundo basta.
+        if self.tics.is_multiple_of(30) {
+            let e = self.actualizador.estado();
+            if format!("{e:?}") != format!("{:?}", self.estado_upd) {
+                self.estado_upd = e;
+                redibujar = true;
+            }
         }
         // Guardado diferido.
         if let Some(t) = self.sucio {
@@ -295,8 +299,7 @@ impl Estudio {
             self.refrescar(cx);
         } else {
             // Medidores de audio y relojes: solo el panel, ~10 veces por segundo.
-            self.tics = self.tics.wrapping_add(1);
-            if self.tics % 6 == 0 {
+            if self.tics.is_multiple_of(6) {
                 if let Some(p) = &self.vista_panel {
                     p.update(cx, |_, cx| cx.notify());
                 }

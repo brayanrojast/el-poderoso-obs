@@ -15,8 +15,8 @@ use objc2_core_video::{
     kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
     kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, CVAttachmentMode,
     CVBufferSetAttachment, CVMetalTexture, CVMetalTextureCache, CVMetalTextureGetTexture,
-    CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetWidth, CVPixelBufferPool,
-    CVPixelBufferPoolCreatePixelBuffer,
+    CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
+    CVPixelBufferPool, CVPixelBufferPoolCreatePixelBuffer,
 };
 use objc2_foundation::NSString;
 use objc2_metal::{
@@ -34,7 +34,23 @@ use std::sync::Arc;
 /// kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ('420f'): lo que pide gpui para mostrar y lo que prefiere VideoToolbox.
 pub const NV12_COMPLETO: u32 = u32::from_be_bytes(*b"420f");
 
+/// kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ('420v'): formato nativo de las cámaras.
+pub const NV12_VIDEO: u32 = u32::from_be_bytes(*b"420v");
+
 type Textura = Retained<ProtocolObject<dyn MTLTexture>>;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ParamYuv {
+    rango_completo: f32,
+    bt709: f32,
+}
+
+/// Textura(s) de una capa: BGRA, o luma + croma de un NV12.
+enum TexCapa {
+    Rgb(Textura),
+    Yuv(Textura, Textura, ParamYuv),
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -71,6 +87,7 @@ pub struct Compositor {
     gpu: Arc<Gpu>,
     cache: CFRetained<CVMetalTextureCache>,
     pipeline_capa: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    pipeline_capa_yuv: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     pipeline_luma: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     pipeline_croma: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     muestreo: Retained<ProtocolObject<dyn MTLSamplerState>>,
@@ -117,6 +134,8 @@ impl Compositor {
                     .map_err(|e| format!("pipeline {fs}: {}", e.localizedDescription()))
             };
         let pipeline_capa = pipeline("vs_capa", "fs_capa", MTLPixelFormat::BGRA8Unorm, true)?;
+        let pipeline_capa_yuv =
+            pipeline("vs_capa", "fs_capa_yuv", MTLPixelFormat::BGRA8Unorm, true)?;
         let pipeline_luma = pipeline("vs_completo", "fs_luma", MTLPixelFormat::R8Unorm, false)?;
         let pipeline_croma = pipeline("vs_completo", "fs_croma", MTLPixelFormat::RG8Unorm, false)?;
 
@@ -142,6 +161,7 @@ impl Compositor {
             gpu,
             cache,
             pipeline_capa,
+            pipeline_capa_yuv,
             pipeline_luma,
             pipeline_croma,
             muestreo,
@@ -324,22 +344,47 @@ impl Compositor {
 
         // Texturas de las capas (se mantienen vivas hasta terminar el command buffer).
         let mut vivas: Vec<CFRetained<CVMetalTexture>> = vec![y_cv, c_cv];
-        let mut dibujos: Vec<(Textura, ParamCapa)> = Vec::with_capacity(capas.len());
+        let mut dibujos: Vec<(TexCapa, ParamCapa)> = Vec::with_capacity(capas.len());
         for c in capas {
             let tex = match &c.origen {
                 OrigenCapa::Pixel(pb) => {
                     let w = CVPixelBufferGetWidth(&pb.0);
                     let h = CVPixelBufferGetHeight(&pb.0);
-                    match self.textura_de(&pb.0, MTLPixelFormat::BGRA8Unorm, w, h, 0) {
-                        Some((cv, t)) => {
-                            vivas.push(cv);
-                            t
+                    let formato = CVPixelBufferGetPixelFormatType(&pb.0);
+                    if formato == NV12_VIDEO || formato == NV12_COMPLETO {
+                        let y = self.textura_de(&pb.0, MTLPixelFormat::R8Unorm, w, h, 0);
+                        let c = self.textura_de(&pb.0, MTLPixelFormat::RG8Unorm, w / 2, h / 2, 1);
+                        match (y, c) {
+                            (Some((ycv, yt)), Some((ccv, ct))) => {
+                                vivas.push(ycv);
+                                vivas.push(ccv);
+                                TexCapa::Yuv(
+                                    yt,
+                                    ct,
+                                    ParamYuv {
+                                        rango_completo: if formato == NV12_COMPLETO {
+                                            1.0
+                                        } else {
+                                            0.0
+                                        },
+                                        bt709: if h >= 720 { 1.0 } else { 0.0 },
+                                    },
+                                )
+                            }
+                            _ => continue,
                         }
-                        None => continue,
+                    } else {
+                        match self.textura_de(&pb.0, MTLPixelFormat::BGRA8Unorm, w, h, 0) {
+                            Some((cv, t)) => {
+                                vivas.push(cv);
+                                TexCapa::Rgb(t)
+                            }
+                            None => continue,
+                        }
                     }
                 }
                 OrigenCapa::Imagen(img) => match self.subir(img) {
-                    Some(t) => t,
+                    Some(t) => TexCapa::Rgb(t),
                     None => continue,
                 },
             };
@@ -370,7 +415,6 @@ impl Compositor {
             alpha: 1.0,
         });
         let enc = cb.renderCommandEncoderWithDescriptor(&rp)?;
-        enc.setRenderPipelineState(&self.pipeline_capa);
         unsafe { enc.setFragmentSamplerState_atIndex(Some(&self.muestreo), 0) };
         for (tex, p) in &dibujos {
             unsafe {
@@ -379,7 +423,22 @@ impl Compositor {
                     std::mem::size_of::<ParamCapa>(),
                     0,
                 );
-                enc.setFragmentTexture_atIndex(Some(tex), 0);
+                match tex {
+                    TexCapa::Rgb(t) => {
+                        enc.setRenderPipelineState(&self.pipeline_capa);
+                        enc.setFragmentTexture_atIndex(Some(t), 0);
+                    }
+                    TexCapa::Yuv(ty, tc, py) => {
+                        enc.setRenderPipelineState(&self.pipeline_capa_yuv);
+                        enc.setFragmentTexture_atIndex(Some(ty), 0);
+                        enc.setFragmentTexture_atIndex(Some(tc), 1);
+                        enc.setFragmentBytes_length_atIndex(
+                            NonNull::from(py).cast(),
+                            std::mem::size_of::<ParamYuv>(),
+                            0,
+                        );
+                    }
+                }
                 enc.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, 4);
             }
         }

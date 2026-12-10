@@ -136,7 +136,8 @@ impl SesionAv {
             }
             sesion.addInput(&entrada);
             let salida = AVCaptureVideoDataOutput::new();
-            let bgra = NSNumber::new_u32(super::pantalla::BGRA);
+            // Formato nativo de la cámara (NV12): sin conversión en la CPU; el shader lo pasa a RGB.
+            let bgra = NSNumber::new_u32(super::compositor::NV12_VIDEO);
             let clave: &NSString = &*(objc2_core_video::kCVPixelBufferPixelFormatTypeKey as *const _
                 as *const NSString);
             let ajustes =
