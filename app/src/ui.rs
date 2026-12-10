@@ -2,7 +2,7 @@
 
 use crate::almacen;
 use crate::updater::{Actualizador, Estado as EstadoUpd};
-use gpui::{Bounds, ClipboardItem, Context, Pixels, Point};
+use gpui::{AppContext, Bounds, ClipboardItem, Context, Pixels, Point};
 use obs_core::proyecto::{Destino, Esquina, Fuente, Lienzo, Proyecto, Rect, Tema};
 use obs_core::publisher::EstadoDestino;
 use platform_macos::camara::{self, InfoDispositivo};
@@ -101,6 +101,9 @@ pub struct Estudio {
     pub uso: Arc<std::sync::Mutex<(f32, u64)>>,
     frames_vistos: (u64, u64),
     ultimo_minuto_log: u64,
+    tics: u32,
+    pub vista_lienzos: Option<gpui::Entity<crate::vista::VistaLienzos>>,
+    pub vista_panel: Option<gpui::Entity<crate::vista::VistaPanel>>,
 }
 
 impl Estudio {
@@ -149,6 +152,9 @@ impl Estudio {
         .detach();
 
         let estado_upd = actualizador.estado();
+        let yo = cx.weak_entity();
+        let vista_lienzos = Some(cx.new(|_| crate::vista::VistaLienzos(yo.clone())));
+        let vista_panel = Some(cx.new(|_| crate::vista::VistaPanel(yo)));
         Estudio {
             proyecto,
             motor,
@@ -168,7 +174,21 @@ impl Estudio {
             uso: medir_uso(),
             frames_vistos: (0, 0),
             ultimo_minuto_log: 0,
+            tics: 0,
+            vista_lienzos,
+            vista_panel,
         }
+    }
+
+    /// Redibuja el estudio y sus vistas hijas (que están en caché).
+    pub fn refrescar(&self, cx: &mut Context<Self>) {
+        if let Some(l) = &self.vista_lienzos {
+            l.update(cx, |_, cx| cx.notify());
+        }
+        if let Some(p) = &self.vista_panel {
+            p.update(cx, |_, cx| cx.notify());
+        }
+        cx.notify();
     }
 
     pub fn cerrar(&mut self) {
@@ -189,7 +209,7 @@ impl Estudio {
             m.actualizar(&self.proyecto);
         }
         self.sucio = Some(Instant::now());
-        cx.notify();
+        self.refrescar(cx);
     }
 
     fn pulso(&mut self, cx: &mut Context<Self>) {
@@ -202,7 +222,9 @@ impl Estudio {
             );
             if f != self.frames_vistos {
                 self.frames_vistos = f;
-                redibujar = true;
+                if let Some(l) = &self.vista_lienzos {
+                    l.update(cx, |_, cx| cx.notify());
+                }
             }
         }
         // Actualizador.
@@ -270,7 +292,15 @@ impl Estudio {
             redibujar = true;
         }
         if redibujar {
-            cx.notify();
+            self.refrescar(cx);
+        } else {
+            // Medidores de audio y relojes: solo el panel, ~10 veces por segundo.
+            self.tics = self.tics.wrapping_add(1);
+            if self.tics % 6 == 0 {
+                if let Some(p) = &self.vista_panel {
+                    p.update(cx, |_, cx| cx.notify());
+                }
+            }
         }
     }
 
@@ -967,14 +997,14 @@ impl Estudio {
                 if self.proyecto.destinos.is_empty() {
                     self.pedir_destino_nuevo();
                 }
-                cx.notify();
+                self.refrescar(cx);
                 return;
             }
             log::info!("Transmitiendo a {} destino(s)", lista.len());
             m.iniciar_transmision(lista);
             self.inicio_vivo = Some(Instant::now());
         }
-        cx.notify();
+        self.refrescar(cx);
     }
 
     pub fn alternar_grabacion(&mut self, cx: &mut Context<Self>) {
@@ -995,7 +1025,7 @@ impl Estudio {
             m.iniciar_grabacion(r);
             self.inicio_grabacion = Some(Instant::now());
         }
-        cx.notify();
+        self.refrescar(cx);
     }
 
     /// ¿Algún destino está realmente al aire?
@@ -1056,7 +1086,7 @@ impl Estudio {
                 let ay = f32::from(area.origin.y) + (r.y + r.h) * f32::from(area.size.height);
                 if (f32::from(pos.x) - ax).abs() < 14.0 && (f32::from(pos.y) - ay).abs() < 14.0 {
                     self.empezar(sel, lienzo, ModoArrastre::Escalar, pos);
-                    cx.notify();
+                    self.refrescar(cx);
                     return;
                 }
             }
@@ -1079,7 +1109,7 @@ impl Estudio {
         if let Some(id) = tocada {
             self.empezar(id, lienzo, ModoArrastre::Mover, pos);
         }
-        cx.notify();
+        self.refrescar(cx);
     }
 
     fn empezar(&mut self, id: u64, lienzo: Lienzo, modo: ModoArrastre, pos: Point<Pixels>) {
@@ -1142,7 +1172,7 @@ impl Estudio {
 
     pub fn soltar(&mut self, cx: &mut Context<Self>) {
         if self.arrastre.take().is_some() {
-            cx.notify();
+            self.refrescar(cx);
         }
     }
 
@@ -1389,7 +1419,7 @@ impl Estudio {
         cx.write_to_clipboard(ClipboardItem::new_string(texto));
         log::info!("Diagnóstico copiado");
         self.avisar("Diagnóstico copiado: pégalo en el chat");
-        cx.notify();
+        self.refrescar(cx);
     }
 
     pub fn alternar_tema(&mut self, cx: &mut Context<Self>) {

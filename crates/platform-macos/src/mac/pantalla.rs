@@ -310,9 +310,27 @@ impl Captura {
     /// Captura una pantalla completa (sin las ventanas de esta app, para evitar el efecto espejo).
     pub fn pantalla(display_id: u32, fps: u32) -> Result<Captura, String> {
         let c = contenido()?;
+        // macOS cambia el número de la pantalla al alternar entre la GPU integrada y la dedicada
+        // (o al reiniciar): si ya no existe, se usa la pantalla principal.
         let d: Retained<SCDisplay> =
-            unsafe { c.displays().iter().find(|d| d.displayID() == display_id) }
-                .ok_or("la pantalla ya no está conectada")?;
+            match unsafe { c.displays().iter().find(|d| d.displayID() == display_id) } {
+                Some(d) => d,
+                None => {
+                    let principal = objc2_core_graphics::CGMainDisplayID();
+                    let d = unsafe {
+                        c.displays()
+                            .iter()
+                            .find(|d| d.displayID() == principal)
+                            .or_else(|| c.displays().iter().next())
+                    }
+                    .ok_or("no hay pantallas conectadas")?;
+                    log::warn!(
+                        "La pantalla {display_id} ya no existe: se usa la {}",
+                        unsafe { d.displayID() }
+                    );
+                    d
+                }
+            };
         let excluir: Vec<Retained<SCRunningApplication>> = app_propia(&c).into_iter().collect();
         let excluir = NSArray::from_retained_slice(&excluir);
         let ninguna: Retained<NSArray<SCWindow>> = NSArray::new();

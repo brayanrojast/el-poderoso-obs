@@ -7,9 +7,9 @@ use crate::tema::{self, Tema};
 use crate::ui::{self, Estudio};
 use crate::updater::Estado as EstadoUpd;
 use gpui::{
-    canvas, div, prelude::*, px, relative, rgb, AnyElement, CursorStyle, Div, FontWeight,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, SharedString, Stateful,
-    Window,
+    canvas, div, prelude::*, px, relative, rgb, AnyElement, AnyView, App, CursorStyle, Div,
+    FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, SharedString,
+    Stateful, StyleRefinement, WeakEntity, Window,
 };
 use obs_core::proyecto::{Fuente, Lienzo, Tema as TemaProyecto};
 use obs_core::publisher::EstadoDestino;
@@ -17,9 +17,66 @@ use std::sync::atomic::Ordering;
 
 const ALTO_DOCK: f32 = 300.;
 
+/// Crea los listeners de la interfaz sobre el estado del estudio (como `cx.listener`, pero
+/// usable desde las vistas hijas que se dibujan por separado).
+pub struct Oyente(pub WeakEntity<Estudio>);
+
+impl Oyente {
+    pub fn listener<E: ?Sized>(
+        &self,
+        f: impl Fn(&mut Estudio, &E, &mut Window, &mut Context<Estudio>) + 'static,
+    ) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+        let estudio = self.0.clone();
+        move |e: &E, window: &mut Window, cx: &mut App| {
+            estudio.update(cx, |v, cx| f(v, e, window, cx)).ok();
+        }
+    }
+}
+
+/// Los lienzos: se redibujan con cada frame nuevo (30 por segundo) sin tocar el resto.
+pub struct VistaLienzos(pub WeakEntity<Estudio>);
+
+/// Panel inferior y barra de estado: se redibujan al cambiar algo y unas 10 veces por segundo (medidores).
+pub struct VistaPanel(pub WeakEntity<Estudio>);
+
+impl Render for VistaLienzos {
+    fn render(&mut self, _window: &mut Window, cx: &Oyente) -> impl IntoElement {
+        let oyente = Oyente(self.0.clone());
+        let Some(e) = self.0.upgrade() else {
+            return div().into_any_element();
+        };
+        let e = e.read(cx);
+        let t = tema::de(e.proyecto.ajustes.tema);
+        e.zona_lienzos(&t, &oyente).size_full().into_any_element()
+    }
+}
+
+impl Render for VistaPanel {
+    fn render(&mut self, _window: &mut Window, cx: &Oyente) -> impl IntoElement {
+        let oyente = Oyente(self.0.clone());
+        let Some(e) = self.0.upgrade() else {
+            return div().into_any_element();
+        };
+        let e = e.read(cx);
+        let t = tema::de(e.proyecto.ajustes.tema);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_color(t.texto)
+            .text_sm()
+            .child(e.dock(&t, &oyente))
+            .child(e.barra_estado(&t, &oyente))
+            .into_any_element()
+    }
+}
+
 impl Render for Estudio {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &Oyente) -> impl IntoElement {
         let t = tema::de(self.proyecto.ajustes.tema);
+        let oyente = Oyente(cx.weak_entity());
+        let lienzos = self.vista_lienzos.clone();
+        let panel = self.vista_panel.clone();
         div()
             .size_full()
             .relative()
@@ -28,10 +85,20 @@ impl Render for Estudio {
             .bg(t.fondo)
             .text_color(t.texto)
             .text_sm()
-            .child(self.barra_titulo(&t, cx))
-            .child(self.zona_lienzos(&t, cx))
-            .child(self.dock(&t, cx))
-            .child(self.barra_estado(&t, cx))
+            .child(self.barra_titulo(&t, &oyente))
+            // Vistas en caché: solo se vuelven a dibujar cuando avisan que cambiaron.
+            .when_some(lienzos, |d, v| {
+                d.child(
+                    AnyView::from(v)
+                        .cached(StyleRefinement::default().flex_1().min_h(px(0.)).w_full()),
+                )
+            })
+            .when_some(panel, |d, v| {
+                d.child(
+                    AnyView::from(v)
+                        .cached(StyleRefinement::default().h(px(ALTO_DOCK + 31.)).w_full()),
+                )
+            })
             .when_some(self.aviso.as_ref().map(|a| a.0.clone()), |d, texto| {
                 d.child(
                     div()
@@ -249,7 +316,7 @@ fn db(v: f32) -> String {
 impl Estudio {
     // ---------- Barra de título ----------
 
-    fn barra_titulo(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+    fn barra_titulo(&self, t: &Tema, cx: &Oyente) -> impl IntoElement {
         let escena = self.proyecto.escena().nombre.clone();
         let vertical = self.proyecto.ajustes.vertical_activo;
         let lista = match &self.estado_upd {
@@ -319,7 +386,7 @@ impl Estudio {
                     .child(pestana("t-v", "▯  Vertical", vertical).on_click(cx.listener(|this, _, _, cx| {
                         if this.inicio_vivo.is_some() || this.inicio_grabacion.is_some() {
                             this.avisar("Detén la transmisión y la grabación para cambiar el lienzo vertical");
-                            cx.notify();
+                            this.refrescar(cx);
                             return;
                         }
                         this.proyecto.ajustes.vertical_activo = !this.proyecto.ajustes.vertical_activo;
@@ -331,7 +398,7 @@ impl Estudio {
                     .text_sm()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pedir_calidad();
-                        cx.notify();
+                        this.refrescar(cx);
                     })),
             )
             .child(
@@ -350,7 +417,7 @@ impl Estudio {
 
     // ---------- Lienzos ----------
 
-    fn zona_lienzos(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+    fn zona_lienzos(&self, t: &Tema, cx: &Oyente) -> Div {
         let vertical = self.proyecto.ajustes.vertical_activo;
         let sin_permiso = self.permiso_pantalla != platform_macos::permisos::Permiso::Concedido;
         div()
@@ -412,7 +479,7 @@ impl Estudio {
             .when(self.seleccion.is_some(), |d| d.child(self.barra_colocar(t, cx)))
     }
 
-    fn lienzo(&self, lienzo: Lienzo, t: &Tema, cx: &mut Context<Self>) -> Div {
+    fn lienzo(&self, lienzo: Lienzo, t: &Tema, cx: &Oyente) -> Div {
         let clave: &'static str = match lienzo {
             Lienzo::Horizontal => "preview_h",
             Lienzo::Vertical => "preview_v",
@@ -579,9 +646,9 @@ impl Estudio {
             )
     }
 
-    fn barra_colocar(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+    fn barra_colocar(&self, t: &Tema, cx: &Oyente) -> impl IntoElement {
         let vertical = self.proyecto.ajustes.vertical_activo;
-        let fila = |lienzo: Lienzo, nombre: &'static str, cx: &mut Context<Self>| {
+        let fila = |lienzo: Lienzo, nombre: &'static str, cx: &Oyente| {
             let ops: &[(&'static str, &'static str)] = match lienzo {
                 Lienzo::Horizontal => &[
                     ("llenar", "Llenar"),
@@ -636,7 +703,7 @@ impl Estudio {
 
     // ---------- Panel inferior ----------
 
-    fn dock(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+    fn dock(&self, t: &Tema, cx: &Oyente) -> impl IntoElement {
         div()
             .h(px(ALTO_DOCK))
             .flex_shrink_0()
@@ -656,7 +723,7 @@ impl Estudio {
             .child(self.col_controles(t, cx).w(px(290.)).flex_shrink_0())
     }
 
-    fn col_escenas(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
+    fn col_escenas(&self, t: &Tema, cx: &Oyente) -> Div {
         let activa = self.proyecto.escena_activa;
         let acciones = vec![
             icono_boton(t, "add-esc", "+")
@@ -733,7 +800,7 @@ impl Estudio {
         )
     }
 
-    fn col_fuentes(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
+    fn col_fuentes(&self, t: &Tema, cx: &Oyente) -> Div {
         let sel = self.seleccion;
         let es_texto = sel
             .and_then(|id| self.proyecto.escena().capas.iter().find(|c| c.id == id))
@@ -811,7 +878,7 @@ impl Estudio {
                         if ev.click_count() >= 2 {
                             this.pedir_renombrar_capa(id);
                         }
-                        cx.notify();
+                        this.refrescar(cx);
                     }))
                     .child(
                         div()
@@ -908,7 +975,7 @@ impl Estudio {
         picos: [f32; 2],
         vol: f32,
         mudo: bool,
-        cx: &mut Context<Self>,
+        cx: &Oyente,
     ) -> impl IntoElement {
         let medidas = self.medidas.clone();
         let icono = if mudo {
@@ -1033,7 +1100,7 @@ impl Estudio {
             )
     }
 
-    fn col_mezclador(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
+    fn col_mezclador(&self, t: &Tema, cx: &Oyente) -> Div {
         let a = &self.proyecto.ajustes;
         let leer = |p: &[platform_macos::audio::AtomicF32; 2]| [p[0].leer(), p[1].leer()];
         let (pm, ps, pt, nombre_mic, err_mic, err_sis) = match &self.motor {
@@ -1123,7 +1190,7 @@ impl Estudio {
         )
     }
 
-    fn col_destinos(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
+    fn col_destinos(&self, t: &Tema, cx: &Oyente) -> Div {
         let acciones = vec![icono_boton(t, "add-dest", "+")
             .text_sm()
             .on_click(cx.listener(|this, _, _, _| this.pedir_destino_nuevo()))
@@ -1252,7 +1319,7 @@ impl Estudio {
         )
     }
 
-    fn col_controles(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
+    fn col_controles(&self, t: &Tema, cx: &Oyente) -> Div {
         let transmitiendo = self.inicio_vivo.is_some();
         let grabando = self.inicio_grabacion.is_some();
         let a = &self.proyecto.ajustes;
@@ -1369,7 +1436,7 @@ impl Estudio {
                         .child(div().text_color(t.tenue).child("⌄"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pedir_calidad();
-                            cx.notify();
+                            this.refrescar(cx);
                         })),
                 )
                 .child(div().flex_1())
@@ -1397,7 +1464,7 @@ impl Estudio {
                         .child("⚙  Ajustes")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pedir_calidad();
-                            cx.notify();
+                            this.refrescar(cx);
                         })),
                 ),
         )
@@ -1405,7 +1472,7 @@ impl Estudio {
 
     // ---------- Barra de estado ----------
 
-    fn barra_estado(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+    fn barra_estado(&self, t: &Tema, cx: &Oyente) -> impl IntoElement {
         let (fps, ms, perdidos) = self
             .motor
             .as_ref()
