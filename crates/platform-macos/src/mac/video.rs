@@ -149,6 +149,28 @@ impl Video {
         Ok(Video { c })
     }
 
+    /// Desde el principio, sin mostrar el último cuadro de la vez anterior (stinger).
+    pub fn lanzar(&self) {
+        if let Ok(mut u) = self.c.ultimo.lock() {
+            *u = None;
+        }
+        let c = self.c.clone();
+        en_principal(move |_| {
+            if let Ok(g) = c.jugador.lock() {
+                if let Some(j) = g.as_ref() {
+                    unsafe {
+                        j.player.seekToTime_toleranceBefore_toleranceAfter(
+                            tiempo(0),
+                            tiempo(0),
+                            tiempo(0),
+                        );
+                        j.player.play();
+                    }
+                }
+            }
+        });
+    }
+
     /// Último cuadro del video (lo pide el compositor en cada frame).
     pub fn cuadro(&self) -> Option<PixelBuffer> {
         if let Ok(g) = self.c.salida.lock() {

@@ -6,7 +6,9 @@ use gpui::{AppContext, Bounds, ClipboardItem, Context, Pixels, Point};
 use obs_core::chat::MensajeChat;
 use obs_core::encuesta::{self, Conteo};
 use obs_core::historial::Historial;
-use obs_core::proyecto::{Destino, Esquina, Fuente, Lienzo, Proyecto, Rect, Tema};
+use obs_core::proyecto::{
+    Destino, Esquina, Fuente, Lienzo, ModoReloj, Proyecto, Rect, Tema, Transicion,
+};
 use obs_core::publisher::EstadoDestino;
 use platform_macos::camara::{self, InfoDispositivo};
 use platform_macos::dialogos::{self, Campo};
@@ -58,6 +60,8 @@ pub enum Grafico {
     Cuenta,
     /// Tablero de resultados electorales.
     Resultados,
+    /// Reloj: hora o tiempo en vivo.
+    Reloj,
 }
 
 /// Colores de partido/canal sugeridos para los gráficos (nombre, 0xRRGGBB).
@@ -890,6 +894,8 @@ impl Estudio {
             14 => self.pedir_encuesta(),
             15 => self.agregar_subtitulos(cx),
             16 => self.pedir_grafico(Grafico::Resultados, None),
+            17 => self.agregar_reloj(ModoReloj::Hora12, cx),
+            18 => self.agregar_reloj(ModoReloj::EnVivo, cx),
             11 => self.pedir_teams(),
             _ => {}
         }
@@ -1814,6 +1820,25 @@ impl Estudio {
                     ],
                 )
             }
+            Grafico::Reloj => {
+                let (modo, col) = match fuente {
+                    Some(Fuente::Reloj { modo, color }) => (modo, color),
+                    _ => (ModoReloj::Hora12, 0xC8102E),
+                };
+                let formato = match modo {
+                    ModoReloj::Hora12 => "12",
+                    ModoReloj::Hora24 => "24",
+                    ModoReloj::EnVivo => "vivo",
+                };
+                (
+                    "Reloj",
+                    format!("Formato: «12» (3:45 p. m.), «24» (15:45) o «vivo» (cuánto llevas transmitiendo; corre solo mientras transmites). Colores: {colores}."),
+                    vec![
+                        Campo::texto("Formato (12, 24 o vivo)", formato, "12"),
+                        Campo::texto("Color (#RRGGBB)", &hex(col), "#C8102E"),
+                    ],
+                )
+            }
             Grafico::Resultados => {
                 let (ti, nota, filas, pct) = match fuente {
                     Some(Fuente::Resultados {
@@ -1924,9 +1949,24 @@ impl Estudio {
             self.aplicar_resultados(id, v, cx);
             return;
         }
+        if g == Grafico::Reloj {
+            let modo = match v[0].trim().to_lowercase().as_str() {
+                "24" => ModoReloj::Hora24,
+                x if x.contains("viv") => ModoReloj::EnVivo,
+                _ => ModoReloj::Hora12,
+            };
+            let color = parse_color(&v[1]).map(|c| c >> 8).unwrap_or(0xC8102E);
+            if let Some(i) = id {
+                if let Some(c) = self.proyecto.capa_mut(i) {
+                    c.fuente = Fuente::Reloj { modo, color };
+                }
+                self.cambio(cx);
+            }
+            return;
+        }
         let color = |i: usize, defecto: u32| parse_color(&v[i]).map(|c| c >> 8).unwrap_or(defecto);
         let (nombre, fuente, h, vert) = match g {
-            Grafico::Cuenta | Grafico::Resultados => return,
+            Grafico::Cuenta | Grafico::Resultados | Grafico::Reloj => return,
             Grafico::Zocalo => (
                 format!("Zócalo: {}", resumen(&v[0])),
                 Fuente::Zocalo {
@@ -2065,6 +2105,90 @@ impl Estudio {
                 cx,
             ),
         }
+    }
+
+    /// Reloj en la esquina de arriba a la derecha.
+    pub fn agregar_reloj(&mut self, modo: ModoReloj, cx: &mut Context<Self>) {
+        let nombre = match modo {
+            ModoReloj::EnVivo => "Tiempo en vivo",
+            _ => "Reloj",
+        };
+        self.agregar_capa(
+            nombre.into(),
+            Fuente::Reloj {
+                modo,
+                color: 0xC8102E,
+            },
+            Rect {
+                x: 0.80,
+                y: 0.03,
+                w: 0.17,
+                h: 0.06,
+            },
+            Rect {
+                x: 0.55,
+                y: 0.02,
+                w: 0.42,
+                h: 0.04,
+            },
+            1.0,
+            cx,
+        );
+        if modo == ModoReloj::EnVivo {
+            self.avisar("Marca 0:00 hasta que empieces a transmitir");
+        }
+    }
+
+    /// Retraso de seguridad: lo que todavía no salió al aire no sale.
+    pub fn tapar(&mut self, cx: &mut Context<Self>) {
+        let Some(m) = &self.motor else {
+            return;
+        };
+        let s = m.retraso_en_curso();
+        if s == 0 {
+            self.avisar("«Tapar» funciona cuando transmites con retraso de seguridad (Ajustes)");
+        } else {
+            m.tapar();
+            log::warn!("Tapar: se borraron los últimos {s} s antes de salir al aire");
+            self.avisar(format!(
+                "Tapado: los últimos {s} s no salen al aire (la transmisión sigue)"
+            ));
+        }
+        self.refrescar(cx);
+    }
+
+    /// Elegir el video del stinger.
+    pub fn elegir_stinger(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Elegir stinger".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(rutas))) = rx.await else {
+                return;
+            };
+            let Some(r) = rutas.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |v, cx| {
+                let ext = r
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                if !platform_macos::video::EXTENSIONES.contains(&ext.as_str()) {
+                    v.avisar("Elige un video MOV (con transparencia) o MP4");
+                    v.refrescar(cx);
+                    return;
+                }
+                log::info!("Stinger elegido (.{ext})");
+                v.proyecto.ajustes.stinger_ruta = Some(r.to_string_lossy().to_string());
+                v.proyecto.ajustes.transicion = Transicion::Stinger;
+                v.cambio(cx);
+            });
+        })
+        .detach();
     }
 
     /// Agrega la capa de subtítulos (una por escena).

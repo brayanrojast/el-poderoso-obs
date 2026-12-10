@@ -11,7 +11,7 @@ use gpui::{
     ClickEvent, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Rgba, SharedString, Stateful, StyleRefinement, Svg, WeakEntity, Window,
 };
-use obs_core::proyecto::{Fuente, Lienzo, Tema as TemaProyecto};
+use obs_core::proyecto::{Forma, Fuente, Lienzo, Tema as TemaProyecto};
 use obs_core::publisher::EstadoDestino;
 use platform_macos::{AccionReloj, AccionVideo};
 use std::sync::atomic::Ordering;
@@ -333,6 +333,7 @@ fn icono_fuente(f: &Fuente) -> &'static str {
         Fuente::Comentario { .. } => "message-square",
         Fuente::Encuesta { .. } => "activity",
         Fuente::Subtitulos { .. } => "captions",
+        Fuente::Reloj { .. } => "timer",
         Fuente::Resultados { .. } => "chart-column",
     }
 }
@@ -633,6 +634,8 @@ impl Estudio {
                                 ),
                                 (14, "activity", "Encuesta", "El chat vota con 1, 2, 3…"),
                                 (15, "captions", "Subtítulos en vivo", "Tu voz en texto"),
+                                (17, "timer", "Reloj", "Hora actual"),
+                                (18, "radio", "Tiempo en vivo", "«EN VIVO 1:02:33»"),
                                 (4, "type", "Texto", "Títulos y avisos"),
                             ],
                         ),
@@ -887,6 +890,7 @@ impl Estudio {
         let transiciones = [
             (Transicion::Corte, "Corte"),
             (Transicion::Fundido, "Fundido"),
+            (Transicion::Stinger, "Stinger"),
         ]
         .map(|(tr, n)| {
             chip_sel(t, format!("tr-{n}"), n, a.transicion == tr).on_click(cx.listener(
@@ -896,7 +900,31 @@ impl Estudio {
                 },
             ))
         });
-        let fundido = a.transicion == Transicion::Fundido;
+        let fundido = a.transicion != Transicion::Corte;
+        let con_stinger = a.transicion == Transicion::Stinger;
+        let nombre_stinger = a
+            .stinger_ruta
+            .as_deref()
+            .and_then(|r| std::path::Path::new(r).file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Ninguno".into());
+        let error_stinger = self.motor.as_ref().and_then(|m| m.error_stinger());
+        let retrasos = [0u32, 5, 10, 20, 30].map(|s| {
+            chip_sel(
+                t,
+                format!("ret-{s}"),
+                if s == 0 {
+                    "Sin".to_string()
+                } else {
+                    format!("{s} s")
+                },
+                a.retraso_s == s,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.proyecto.ajustes.retraso_s = s;
+                this.cambio(cx);
+            }))
+        });
         let duraciones = [150u32, 300, 500, 1000].map(|ms| {
             chip_sel(
                 t,
@@ -1005,6 +1033,63 @@ impl Estudio {
                 "Duración",
                 div().flex().flex_row().gap_1().children(duraciones),
             ))
+            .when(con_stinger, |d| {
+                d.child(fila(
+                    t,
+                    "Video del stinger",
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(div().truncate().max_w(px(200.)).text_xs().child(nombre_stinger))
+                        .child(chip_sel(t, "elegir-stinger", "Elegir…", false).on_click(
+                            cx.listener(|this, _, _, cx| this.elegir_stinger(cx)),
+                        )),
+                ))
+                .child(fila(
+                    t,
+                    "Cambia la escena a los",
+                    paso(
+                        t,
+                        "corte-stinger",
+                        format!("{:.1} s", a.stinger_corte_ms as f32 / 1000.0).replace('.', ","),
+                        cx.listener(|this, _, _, cx| {
+                            let a = &mut this.proyecto.ajustes;
+                            a.stinger_corte_ms = a.stinger_corte_ms.saturating_sub(100);
+                            this.cambio(cx);
+                        }),
+                        cx.listener(|this, _, _, cx| {
+                            let a = &mut this.proyecto.ajustes;
+                            a.stinger_corte_ms = (a.stinger_corte_ms + 100).min(10_000);
+                            this.cambio(cx);
+                        }),
+                    ),
+                ))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.tenue)
+                        .pb_2()
+                        .child(match &error_stinger {
+                            Some(e) => format!("No se puede usar el stinger: {e}. Mientras tanto se usa el fundido."),
+                            None => "MOV con transparencia (ProRes 4444 o HEVC con alfa) pasa por encima de la escena; un MP4 normal tapa toda la pantalla. Elige el momento en que el stinger tapa todo.".into(),
+                        }),
+                )
+            })
+            .child(titulo_seccion(t, "TRANSMISIÓN"))
+            .child(fila(
+                t,
+                "Retraso de seguridad",
+                div().flex().flex_row().gap_1().children(retrasos),
+            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(t.tenue)
+                    .pb_2()
+                    .child("Se aplica al empezar a transmitir (la grabación no se retrasa). Si alguien dice algo que no debe salir, aprieta «Tapar» (⌘⇧T): lo que todavía no salió se borra y la transmisión sigue."),
+            )
             .child(titulo_seccion(t, "GRABACIONES"))
             .child(fila(
                 t,
@@ -1122,6 +1207,46 @@ impl Estudio {
                 ),
             )
         });
+        let formas = [
+            (Forma::Rectangulo, "Normal"),
+            (Forma::Redondeada, "Redondeada"),
+            (Forma::Circulo, "Círculo"),
+        ]
+        .map(|(fo, n)| {
+            chip_sel(t, format!("forma-{n}"), n, f.forma == fo).on_click(
+                cx.listener(move |this, _, _, cx| this.filtros_de(id, cx, |f| f.forma = fo)),
+            )
+        });
+        let colores_borde: [(&'static str, u32); 5] = [
+            ("Blanco", 0xFFFFFF),
+            ("Negro", 0x111418),
+            ("Rojo", 0xC8102E),
+            ("Azul", 0x0A3D91),
+            ("Amarillo", 0xF2C200),
+        ];
+        let chips_borde = colores_borde.map(|(n, col)| {
+            div()
+                .id(SharedString::from(format!("borde-{n}")))
+                .w(px(22.))
+                .h(px(22.))
+                .rounded_full()
+                .border_2()
+                .border_color(if f.borde_color == col {
+                    t.acento
+                } else {
+                    t.borde
+                })
+                .bg(rgb(col))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.filtros_de(id, cx, |f| {
+                        f.borde_color = col;
+                        if f.borde <= 0.0 {
+                            f.borde = 6.0;
+                        }
+                    })
+                }))
+        });
         let colores: [(&'static str, u32); 3] = [
             ("Verde", 0x00B140),
             ("Verde vivo", 0x00FF00),
@@ -1156,6 +1281,36 @@ impl Estudio {
                     interruptor(t, "f-espejo", f.espejo).on_click(cx.listener(
                         move |this, _, _, cx| this.filtros_de(id, cx, |f| f.espejo = !f.espejo),
                     )),
+                ))
+                .child(titulo_seccion(t, "FORMA Y BORDE"))
+                .child(fila(
+                    t,
+                    "Forma",
+                    div().flex().flex_row().gap_1().children(formas),
+                ))
+                .child(fila(
+                    t,
+                    "Borde",
+                    paso(
+                        t,
+                        "borde",
+                        if f.borde <= 0.0 {
+                            "Sin".to_string()
+                        } else {
+                            format!("{:.0} px", f.borde)
+                        },
+                        cx.listener(move |this, _, _, cx| {
+                            this.filtros_de(id, cx, |f| f.borde = (f.borde - 2.0).max(0.0))
+                        }),
+                        cx.listener(move |this, _, _, cx| {
+                            this.filtros_de(id, cx, |f| f.borde = (f.borde + 2.0).min(40.0))
+                        }),
+                    ),
+                ))
+                .child(fila(
+                    t,
+                    "Color del borde",
+                    div().flex().flex_row().gap_2().children(chips_borde),
                 ))
                 .child(titulo_seccion(t, "RECORTE"))
                 .children(recortes)
@@ -1392,6 +1547,39 @@ impl Estudio {
                 icono_boton(t, "rehacer", "redo-2")
                     .when(!self.historial.puede_rehacer(), |d| d.opacity(0.35))
                     .on_click(cx.listener(|this, _, _, cx| this.rehacer(cx))),
+            )
+            .when(
+                self.motor
+                    .as_ref()
+                    .map(|m| m.retraso_en_curso() > 0)
+                    .unwrap_or(false),
+                |d| {
+                    d.child(
+                        div()
+                            .id("boton-tapar")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .h(px(26.))
+                            .rounded_md()
+                            .bg(rgb(0xC8102E))
+                            .text_color(rgb(0xFFFFFF))
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .cursor_pointer()
+                            .child(ico("eye-off", 14., rgb(0xFFFFFF)))
+                            .child(format!(
+                                "Tapar ({} s)",
+                                self.motor
+                                    .as_ref()
+                                    .map(|m| m.retraso_en_curso())
+                                    .unwrap_or(0)
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| this.tapar(cx))),
+                    )
+                },
             )
             .when(self.hay_chat(), |d| {
                 d.child(
@@ -2180,6 +2368,7 @@ impl Estudio {
             Some(Fuente::Temporizador { .. }) => Some(ui::Grafico::Temporizador),
             Some(Fuente::Cuenta { .. }) => Some(ui::Grafico::Cuenta),
             Some(Fuente::Resultados { .. }) => Some(ui::Grafico::Resultados),
+            Some(Fuente::Reloj { .. }) => Some(ui::Grafico::Reloj),
             _ => None,
         };
         let atenuar = |b: Stateful<Div>| b.when(sel.is_none(), |d| d.opacity(0.35));

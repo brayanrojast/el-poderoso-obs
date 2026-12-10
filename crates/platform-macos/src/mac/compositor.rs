@@ -60,7 +60,14 @@ pub struct ParamCroma {
     pub color: [f32; 4],
     pub similitud: f32,
     pub suavidad: f32,
-    pub _relleno: [f32; 2],
+    /// 1 si la textura trae alfa sin premultiplicar (videos con transparencia).
+    pub premultiplicar: f32,
+    pub _relleno: f32,
+    /// rgb del borde; el cuarto valor es el grosor en píxeles de un lienzo de 1080 de alto.
+    pub borde: [f32; 4],
+    /// [tipo (1 rectángulo, 2 redondeada, 3 círculo), -, -, 1 si hay forma o borde].
+    /// El compositor lo convierte a [radio, ancho, alto] en píxeles del lienzo.
+    pub forma: [f32; 4],
 }
 
 #[repr(C)]
@@ -445,6 +452,19 @@ impl Compositor {
                     None => continue,
                 },
             };
+            let mut k = c.croma;
+            if k.forma[3] > 0.5 {
+                let escala = lienzo.alto as f32 / 1080.0;
+                let w = c.rect[2] * lienzo.ancho as f32;
+                let h = c.rect[3] * lienzo.alto as f32;
+                let radio = match k.forma[0] as u32 {
+                    2 => w.min(h) * 0.12,
+                    3 => w.max(h),
+                    _ => 0.0,
+                };
+                k.forma = [radio, w, h, 1.0];
+                k.borde[3] *= escala;
+            }
             dibujos.push((
                 tex,
                 ParamCapa {
@@ -453,7 +473,7 @@ impl Compositor {
                     opacidad: c.opacidad.clamp(0.0, 1.0),
                     _relleno: [0.0; 3],
                 },
-                c.croma,
+                k,
             ));
         }
 

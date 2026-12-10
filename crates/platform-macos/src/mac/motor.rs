@@ -15,7 +15,9 @@ use super::texturas::{self, ImagenCpu};
 use super::video::{AccionVideo, EstadoVideo, Video};
 use obs_core::clock::{Reloj, RitmoFijo};
 use obs_core::media::Paquete;
-use obs_core::proyecto::{Ajustes, Destino, Filtros, Fuente, Lienzo, Proyecto, Rect, Transicion};
+use obs_core::proyecto::{
+    Ajustes, Destino, Filtros, Forma, Fuente, Lienzo, ModoReloj, Proyecto, Rect, Transicion,
+};
 use obs_core::publisher::{self, Estadisticas, ParametrosDestino};
 use obs_core::recorder::{self, EstadoGrabacion};
 use obs_core::salidas::Distribuidor;
@@ -48,6 +50,7 @@ pub enum ClaveFuente {
     Video(String),
     Comentario(String, String, Option<String>, u32),
     Encuesta(u64, String, Vec<String>, u32),
+    Reloj(ModoReloj, u32),
     Subtitulos,
     /// Título, nota, filas (nombre, valor en bits, color) y si son porcentajes.
     Resultados(String, String, Vec<(String, u64, u32)>, bool),
@@ -128,6 +131,7 @@ impl ClaveFuente {
                     .collect(),
                 *en_porcentaje,
             ),
+            Fuente::Reloj { modo, color } => ClaveFuente::Reloj(*modo, *color),
             Fuente::Comentario {
                 autor,
                 texto,
@@ -164,6 +168,8 @@ enum Viva {
     Video(Video),
     /// Subtítulos: último texto dibujado.
     Subtitulos(Mutex<Option<(String, Arc<ImagenCpu>)>>),
+    /// Reloj: modo, color y la última imagen dibujada.
+    Reloj(ModoReloj, u32, Mutex<Option<(String, Arc<ImagenCpu>)>>),
     /// Encuesta: id, pregunta, opciones, color y la última imagen (con los votos que dibuja).
     Encuesta(
         u64,
@@ -311,6 +317,10 @@ struct Fuentes {
     chat: Arc<BuzonChat>,
     /// Votos de cada encuesta (por id).
     votos: HashMap<u64, Vec<u32>>,
+    /// Video del stinger y su ruta.
+    stinger: Option<(String, Video)>,
+    /// Desde cuándo se está transmitiendo (para el reloj «EN VIVO»).
+    en_vivo_desde: Option<std::time::Instant>,
 }
 
 impl Fuentes {
@@ -377,6 +387,42 @@ impl Fuentes {
             Viva::Cintillo(c) => Some(OrigenCapa::Imagen(c.tira.clone())),
             Viva::Cuenta(c) => self.texto_cuenta(c).map(OrigenCapa::Imagen),
             Viva::Video(v) => v.cuadro().map(OrigenCapa::Pixel),
+            Viva::Reloj(modo, color, cache) => {
+                let (etiqueta, tiempo, molde, rgb) = match modo {
+                    ModoReloj::EnVivo => match self.en_vivo_desde {
+                        Some(d) => (
+                            "● EN VIVO",
+                            obs_core::hora::duracion(d.elapsed().as_millis() as u64),
+                            "8:88:88",
+                            *color,
+                        ),
+                        None => ("● SIN TRANSMITIR", "0:00".to_string(), "8:88:88", 0x555A66),
+                    },
+                    ModoReloj::Hora12 | ModoReloj::Hora24 => {
+                        let unix = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+                        let desfase =
+                            objc2_foundation::NSTimeZone::localTimeZone().secondsFromGMT() as i64;
+                        let doce = *modo == ModoReloj::Hora12;
+                        let molde = if doce { "88:88 p. m." } else { "88:88" };
+                        (
+                            "",
+                            obs_core::hora::hora(unix + desfase, doce),
+                            molde,
+                            *color,
+                        )
+                    }
+                };
+                let clave = format!("{etiqueta}{tiempo}");
+                let mut g = cache.lock().ok()?;
+                if g.as_ref().map(|c| c.0 != clave).unwrap_or(true) {
+                    let img = graficos::reloj(etiqueta, &tiempo, molde, rgb).ok()?;
+                    *g = Some((clave, Arc::new(img)));
+                }
+                g.as_ref().map(|c| OrigenCapa::Imagen(c.1.clone()))
+            }
             Viva::Subtitulos(cache) => {
                 let texto = super::subtitulos::texto();
                 if texto.trim().is_empty() {
@@ -434,6 +480,11 @@ impl Fuentes {
                 .ok()?
                 .as_ref()
                 .map(|(_, i)| i.ancho as f32 / i.alto.max(1) as f32),
+            Viva::Reloj(_, _, cache) => cache
+                .lock()
+                .ok()?
+                .as_ref()
+                .map(|(_, i)| i.ancho as f32 / i.alto.max(1) as f32),
             Viva::Temporizador(_, _, _, _, cache) => cache
                 .lock()
                 .ok()?
@@ -446,13 +497,77 @@ impl Fuentes {
 /// Capa lista para un lienzo: fuente, posición, filtros y opacidad.
 type CapasLienzo = Vec<(ClaveFuente, Rect, Filtros, f32, u32)>;
 
+/// El cuadro actual del stinger cubriendo todo el lienzo (recorta lo que sobra, sin estirar).
+fn stinger_encima(g: &Fuentes, activo: bool, aspecto_lienzo: f32) -> Option<CapaDibujo> {
+    if !activo {
+        return None;
+    }
+    let v = &g.stinger.as_ref()?.1;
+    let pb = v.cuadro()?;
+    let a = v.aspecto().unwrap_or(aspecto_lienzo);
+    let uv = if a > aspecto_lienzo {
+        let du = aspecto_lienzo / a;
+        [(1.0 - du) / 2.0, 0.0, du, 1.0]
+    } else {
+        let dv = a / aspecto_lienzo;
+        [0.0, (1.0 - dv) / 2.0, 1.0, dv]
+    };
+    // Videos con transparencia: CoreVideo los entrega con alfa sin premultiplicar,
+    // salvo que el cuadro diga lo contrario.
+    let premultiplicado = unsafe {
+        pb.0.attachment(
+            objc2_core_video::kCVImageBufferAlphaChannelModeKey,
+            std::ptr::null_mut(),
+        )
+    }
+    .and_then(|v| v.downcast::<objc2_core_foundation::CFString>().ok())
+    .map(|s| *s == *unsafe { objc2_core_video::kCVImageBufferAlphaChannelMode_PremultipliedAlpha })
+    .unwrap_or(false);
+    Some(CapaDibujo {
+        origen: OrigenCapa::Pixel(pb),
+        rect: [0.0, 0.0, 1.0, 1.0],
+        uv,
+        opacidad: 1.0,
+        croma: ParamCroma {
+            premultiplicar: if premultiplicado { 0.0 } else { 1.0 },
+            ..Default::default()
+        },
+    })
+}
+
 /// Parámetros de croma para la GPU.
 fn croma_de(f: &Filtros) -> ParamCroma {
+    let rgb = |c: u32| {
+        [
+            ((c >> 16) & 0xFF) as f32 / 255.0,
+            ((c >> 8) & 0xFF) as f32 / 255.0,
+            (c & 0xFF) as f32 / 255.0,
+        ]
+    };
+    let borde = if f.borde.is_finite() {
+        f.borde.clamp(0.0, 40.0)
+    } else {
+        0.0
+    };
+    let tipo = match f.forma {
+        Forma::Rectangulo => 1.0,
+        Forma::Redondeada => 2.0,
+        Forma::Circulo => 3.0,
+    };
+    let con_forma = f.forma != Forma::Rectangulo || borde > 0.0;
+    let [br, bg, bb] = rgb(f.borde_color);
+    let base = ParamCroma {
+        borde: [br, bg, bb, borde],
+        forma: [tipo, 0.0, 0.0, if con_forma { 1.0 } else { 0.0 }],
+        ..Default::default()
+    };
     if !f.croma {
-        return ParamCroma::default();
+        return base;
     }
     let c = f.croma_color;
     ParamCroma {
+        borde: base.borde,
+        forma: base.forma,
         color: [
             ((c >> 16) & 0xFF) as f32 / 255.0,
             ((c >> 8) & 0xFF) as f32 / 255.0,
@@ -461,7 +576,7 @@ fn croma_de(f: &Filtros) -> ParamCroma {
         ],
         similitud: f.croma_similitud.clamp(0.0, 1.0),
         suavidad: f.croma_suavidad.clamp(0.0, 1.0),
-        _relleno: [0.0; 2],
+        ..Default::default()
     }
 }
 
@@ -481,12 +596,42 @@ struct Escenario {
     escena_id: u64,
     /// Inicio y duración (ms) del fundido en curso.
     fundido: Option<(std::time::Instant, u32)>,
+    /// Stinger en curso: inicio, momento del cambio de escena y duración (ms).
+    stinger: Option<(std::time::Instant, u32, u32)>,
     ajustes: Ajustes,
 }
 
 impl Escenario {
     /// Avanza el fundido y devuelve las capas de un lienzo con su opacidad.
-    fn capas_de(&mut self) -> (CapasLienzo, CapasLienzo) {
+    /// El tercer valor dice si hay que dibujar el stinger encima.
+    fn capas_de(&mut self) -> (CapasLienzo, CapasLienzo, bool) {
+        if let Some((inicio, corte, dur)) = self.stinger {
+            let ms = inicio.elapsed().as_millis() as u32;
+            if ms >= dur.max(corte) {
+                self.stinger = None;
+                self.previas.clear();
+            } else {
+                // Antes del corte se ve la escena anterior; después, la nueva. El stinger tapa el cambio.
+                if ms >= corte {
+                    self.previas.clear();
+                }
+                let fuente = if ms < corte {
+                    &self.previas
+                } else {
+                    &self.capas
+                };
+                let lista = |vertical: bool| -> CapasLienzo {
+                    fuente
+                        .iter()
+                        .map(|c| {
+                            let r = if vertical { c.vertical } else { c.horizontal };
+                            (c.clave.clone(), r, c.filtros, 1.0, c.pagina)
+                        })
+                        .collect()
+                };
+                return (lista(false), lista(true), true);
+            }
+        }
         let t = match self.fundido {
             Some((inicio, ms)) => inicio.elapsed().as_secs_f32() * 1000.0 / ms.max(1) as f32,
             None => 1.0,
@@ -509,7 +654,7 @@ impl Escenario {
                 })
                 .collect()
         };
-        (lista(false), lista(true))
+        (lista(false), lista(true), false)
     }
 }
 
@@ -568,6 +713,11 @@ pub struct Motor {
     tx_fuentes: Option<mpsc::Sender<Vec<ClaveFuente>>>,
     detener: Arc<AtomicBool>,
     hilos: Vec<std::thread::JoinHandle<()>>,
+    /// Retraso de seguridad configurado (se aplica al empezar a transmitir).
+    retraso_s: AtomicU32,
+    /// Retraso con que empezó la transmisión en curso.
+    retraso_vivo: AtomicU32,
+    control_retraso: Arc<obs_core::retraso::ControlRetraso>,
 }
 
 impl Motor {
@@ -605,6 +755,7 @@ impl Motor {
             previas: vec![],
             escena_id: 0,
             fundido: None,
+            stinger: None,
             ajustes: ajustes.clone(),
         }));
         let encoders = Arc::new(Mutex::new(Encoders { h: None, v: None }));
@@ -658,6 +809,9 @@ impl Motor {
             tx_fuentes: Some(tx_fuentes),
             detener,
             hilos: vec![hilo_fuentes, hilo_video],
+            retraso_s: AtomicU32::new(ajustes.retraso_s),
+            retraso_vivo: AtomicU32::new(0),
+            control_retraso: Arc::new(obs_core::retraso::ControlRetraso::default()),
         })
     }
 
@@ -765,10 +919,31 @@ impl Motor {
         let escena_id = p.escena().id;
         if let Ok(mut e) = self.escenario.lock() {
             if e.escena_id != escena_id {
+                // Stinger: solo si el video está abierto y sin error (si no, fundido).
+                let stinger = if e.escena_id != 0 && p.ajustes.transicion == Transicion::Stinger {
+                    self.lanzar_stinger(p.ajustes.stinger_ruta.as_deref())
+                } else {
+                    None
+                };
                 let fundir = e.escena_id != 0
-                    && p.ajustes.transicion == Transicion::Fundido
+                    && stinger.is_none()
+                    && matches!(
+                        p.ajustes.transicion,
+                        Transicion::Fundido | Transicion::Stinger
+                    )
                     && p.ajustes.transicion_ms > 0;
-                if fundir {
+                e.stinger = None;
+                if let Some(dur) = stinger {
+                    // Si ya había una transición, lo que se ve ahora es la escena de antes.
+                    if e.fundido.take().is_none() || e.previas.is_empty() {
+                        e.previas = std::mem::take(&mut e.capas);
+                    }
+                    e.stinger = Some((
+                        std::time::Instant::now(),
+                        p.ajustes.stinger_corte_ms.min(dur),
+                        dur,
+                    ));
+                } else if fundir {
                     e.previas = std::mem::take(&mut e.capas);
                     e.fundido = Some((std::time::Instant::now(), p.ajustes.transicion_ms));
                 } else {
@@ -781,6 +956,12 @@ impl Motor {
             e.ajustes = p.ajustes.clone();
         }
         let a = &p.ajustes;
+        self.retraso_s.store(a.retraso_s, Ordering::Relaxed);
+        self.preparar_stinger(if a.transicion == Transicion::Stinger {
+            a.stinger_ruta.as_deref()
+        } else {
+            None
+        });
         let con_subtitulos = p
             .escenas
             .iter()
@@ -802,6 +983,48 @@ impl Motor {
         if let Some(tx) = &self.tx_fuentes {
             let _ = tx.send(claves);
         }
+    }
+
+    /// Abre (o cambia) el video del stinger para tenerlo listo antes de usarlo.
+    fn preparar_stinger(&self, ruta: Option<&str>) {
+        let mut g = self.fuentes.lock().unwrap();
+        if g.stinger.as_ref().map(|s| s.0.as_str()) == ruta {
+            return;
+        }
+        g.stinger = None;
+        if let (Some(r), Some(media)) = (ruta, g.media.clone()) {
+            match Video::abrir(r, media) {
+                Ok(v) => {
+                    log::info!("Stinger listo");
+                    g.stinger = Some((r.to_string(), v));
+                }
+                Err(e) => log::warn!("Stinger: {e}"),
+            }
+        }
+    }
+
+    /// Arranca el stinger y devuelve su duración (ms), o `None` si no se puede usar.
+    fn lanzar_stinger(&self, ruta: Option<&str>) -> Option<u32> {
+        self.preparar_stinger(ruta);
+        let g = self.fuentes.lock().unwrap();
+        let (_, v) = g.stinger.as_ref()?;
+        if let Some(e) = v.error() {
+            log::warn!("Stinger no disponible: {e}");
+            return None;
+        }
+        let dur = v.estado().duracion_ms;
+        if dur == 0 {
+            log::warn!("Stinger todavía no está listo: se usa el fundido");
+            return None;
+        }
+        v.lanzar();
+        Some(dur.min(10_000) as u32)
+    }
+
+    /// Error del stinger (para Ajustes).
+    pub fn error_stinger(&self) -> Option<String> {
+        let g = self.fuentes.lock().unwrap();
+        g.stinger.as_ref().and_then(|s| s.1.error())
     }
 
     pub fn info_fuente(&self, f: &Fuente) -> InfoFuente {
@@ -954,13 +1177,21 @@ impl Motor {
             };
             let sus = dist.lock().unwrap().suscribir();
             let stats = Arc::new(Estadisticas::default());
+            let retraso = self.retraso_s.load(Ordering::Relaxed);
+            self.retraso_vivo.store(retraso, Ordering::Relaxed);
+            let rx = if retraso > 0 {
+                log::info!("{}: con retraso de seguridad de {retraso} s", d.nombre);
+                obs_core::retraso::con_retraso(sus.rx, retraso, self.control_retraso.clone())
+            } else {
+                sus.rx
+            };
             publisher::iniciar(
                 ParametrosDestino {
                     nombre: d.nombre.clone(),
                     url: d.url.clone(),
                     clave,
                 },
-                sus.rx,
+                rx,
                 stats.clone(),
             );
             vivos.push(DestinoVivo {
@@ -969,11 +1200,33 @@ impl Motor {
                 id_suscripcion: sus.id,
             });
         }
+        let algo = !vivos.is_empty();
         drop(vivos);
+        if algo {
+            let mut g = self.fuentes.lock().unwrap();
+            if g.en_vivo_desde.is_none() {
+                g.en_vivo_desde = Some(std::time::Instant::now());
+            }
+        }
         self.ajustar_encoders();
     }
 
+    /// Retraso de seguridad: borra lo que todavía no salió al aire.
+    pub fn tapar(&self) {
+        self.control_retraso.tapadas.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Segundos de retraso con que salen las transmisiones que están en curso (0 si no hay).
+    pub fn retraso_en_curso(&self) -> u32 {
+        if self.destinos.lock().unwrap().is_empty() {
+            0
+        } else {
+            self.retraso_vivo.load(Ordering::Relaxed)
+        }
+    }
+
     pub fn detener_transmision(&self) {
+        self.fuentes.lock().unwrap().en_vivo_desde = None;
         let vivos: Vec<DestinoVivo> = std::mem::take(&mut *self.destinos.lock().unwrap());
         for v in vivos {
             v.stats.detener.store(true, Ordering::Relaxed);
@@ -1134,6 +1387,7 @@ fn hilo_fuentes(
                     })
                 }
                 ClaveFuente::Subtitulos => Ok(Viva::Subtitulos(Mutex::new(None))),
+                ClaveFuente::Reloj(modo, color) => Ok(Viva::Reloj(*modo, *color, Mutex::new(None))),
                 ClaveFuente::Resultados(titulo, nota, filas, en_porcentaje) => {
                     let filas: Vec<obs_core::resultados::Fila> = filas
                         .iter()
@@ -1253,10 +1507,10 @@ fn hilo_compositor(
     let mut etapas = [0u64; 4];
     prioridad_video();
     while !detener.load(Ordering::Relaxed) {
-        let (ajustes, capas_h, capas_v): (Ajustes, CapasLienzo, CapasLienzo) = {
+        let (ajustes, capas_h, capas_v, con_stinger): (Ajustes, CapasLienzo, CapasLienzo, bool) = {
             let mut e = escenario.lock().unwrap();
-            let (h, v) = e.capas_de();
-            (e.ajustes.clone(), h, v)
+            let (h, v, s) = e.capas_de();
+            (e.ajustes.clone(), h, v, s)
         };
         if ritmo.fps != ajustes.fps.max(1) {
             ritmo = RitmoFijo::nuevo(ajustes.fps.max(1));
@@ -1326,11 +1580,12 @@ fn hilo_compositor(
                     vec![CapaDibujo {
                         origen,
                         rect: [r.x, r.y, r.w, r.h],
-                        uv: f.uv(),
+                        uv: f.uv_para(g.aspecto(k).unwrap_or(aspecto_lienzo)),
                         opacidad: *op,
                         croma: croma_de(f),
                     }]
                 })
+                .chain(stinger_encima(&g, con_stinger, aspecto_lienzo))
                 .collect()
         };
 

@@ -253,6 +253,33 @@ pub fn temporizador(etiqueta: &str, ms: i64, rgb: u32) -> Result<ImagenCpu, Stri
     Ok(hoja.fin())
 }
 
+/// Reloj: etiqueta opcional en color («● EN VIVO») y el tiempo sobre fondo oscuro.
+/// `molde` fija el ancho para que la capa no cambie de tamaño con cada segundo.
+pub fn reloj(etiqueta: &str, tiempo: &str, molde: &str, rgb: u32) -> Result<ImagenCpu, String> {
+    let h = 84.0;
+    let t = linea(tiempo, true, 60.0, BLANCO).ok_or("texto inválido")?;
+    let m = linea(molde, true, 60.0, BLANCO).ok_or("texto inválido")?;
+    let caja_t = m.ancho.max(t.ancho).ceil() + 44.0;
+    let et = if etiqueta.is_empty() {
+        None
+    } else {
+        Some(linea(etiqueta, true, 34.0, BLANCO).ok_or("texto inválido")?)
+    };
+    let caja_e = et.as_ref().map(|e| e.ancho.ceil() + 40.0).unwrap_or(10.0);
+    let w = caja_e + caja_t;
+    let mut hoja = Hoja::nueva(w as usize, h as usize);
+    hoja.con(|ctx, alto| {
+        caja(ctx, alto, 0.0, 0.0, caja_e, h, opaco(rgb));
+        if let Some(e) = &et {
+            escribir(ctx, alto, e, 20.0, 0.0, h);
+        }
+        caja(ctx, alto, caja_e, 0.0, caja_t, h, OSCURO);
+        let x = caja_e + (caja_t - t.ancho) / 2.0;
+        escribir(ctx, alto, &t, x, 0.0, h);
+    });
+    Ok(hoja.fin())
+}
+
 /// Parte un texto en líneas que entren en `ancho` píxeles (como máximo `max` líneas, con «…»).
 fn envolver(texto: &str, gruesa: bool, tamano: f32, ancho: f64, max: usize) -> Vec<String> {
     let mide = |t: &str| {

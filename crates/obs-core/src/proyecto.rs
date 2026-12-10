@@ -161,6 +161,11 @@ pub enum Fuente {
     Video {
         ruta: String,
     },
+    /// Reloj: hora local o tiempo en vivo.
+    Reloj {
+        modo: ModoReloj,
+        color: u32,
+    },
     /// Pantalla de espera: «Empezamos en 4:59» a pantalla completa. `id` es su reloj en el motor;
     /// al llegar a cero pasa sola a la escena `despues` (si existe).
     Cuenta {
@@ -198,6 +203,7 @@ impl Fuente {
             Fuente::Cuenta { .. } => "⏱",
             Fuente::Video { .. } => "▶",
             Fuente::Comentario { .. } => "❝",
+            Fuente::Reloj { .. } => "◔",
             Fuente::Subtitulos { .. } => "≡",
             Fuente::Resultados { .. } => "▦",
             Fuente::Encuesta { .. } => "▥",
@@ -219,6 +225,7 @@ impl Fuente {
             Fuente::Cuenta { .. } => "Cuenta regresiva",
             Fuente::Video { .. } => "Video",
             Fuente::Comentario { .. } => "Comentario del chat",
+            Fuente::Reloj { .. } => "Reloj",
             Fuente::Subtitulos { .. } => "Subtítulos",
             Fuente::Resultados { .. } => "Resultados",
             Fuente::Encuesta { .. } => "Encuesta",
@@ -242,6 +249,11 @@ pub struct Filtros {
     pub croma_similitud: f32,
     /// Borde suave entre lo que se quita y lo que queda (0..1).
     pub croma_suavidad: f32,
+    pub forma: Forma,
+    /// Grosor del borde en píxeles (referencia 1080p). 0 = sin borde.
+    pub borde: f32,
+    /// Color del borde, 0xRRGGBB.
+    pub borde_color: u32,
 }
 
 impl Default for Filtros {
@@ -253,6 +265,9 @@ impl Default for Filtros {
             croma_color: 0x00FF00,
             croma_similitud: 0.40,
             croma_suavidad: 0.08,
+            forma: Forma::Rectangulo,
+            borde: 0.0,
+            borde_color: 0xFFFFFF,
         }
     }
 }
@@ -281,10 +296,33 @@ impl Filtros {
         }
     }
 
-    /// Aspecto (ancho/alto) de la fuente después de recortarla.
+    /// Aspecto (ancho/alto) de la fuente después de recortarla (1 si es un círculo).
     pub fn aspecto(&self, aspecto_fuente: f32) -> f32 {
+        if self.forma == Forma::Circulo {
+            return 1.0;
+        }
         let [i, a, d, b] = self.recorte_valido();
         aspecto_fuente * (1.0 - i - d) / (1.0 - a - b)
+    }
+
+    /// Como `uv`, pero el círculo toma el centro cuadrado de la imagen (sin estirarla).
+    pub fn uv_para(&self, aspecto_fuente: f32) -> [f32; 4] {
+        let mut uv = self.uv();
+        if self.forma != Forma::Circulo || !aspecto_fuente.is_finite() || aspecto_fuente <= 0.0 {
+            return uv;
+        }
+        let [i, a, d, b] = self.recorte_valido();
+        let asp = aspecto_fuente * (1.0 - i - d) / (1.0 - a - b);
+        if asp > 1.0 {
+            let du = uv[2] / asp;
+            uv[0] += (uv[2] - du) / 2.0;
+            uv[2] = du;
+        } else {
+            let dv = uv[3] * asp;
+            uv[1] += (uv[3] - dv) / 2.0;
+            uv[3] = dv;
+        }
+        uv
     }
 
     pub fn activo(&self) -> bool {
@@ -352,6 +390,29 @@ pub enum Transicion {
     Corte,
     #[default]
     Fundido,
+    /// Un video (con o sin transparencia) pasa por encima y la escena cambia en `stinger_corte_ms`.
+    Stinger,
+}
+
+/// Forma de una capa (sobre todo la cámara).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Forma {
+    #[default]
+    Rectangulo,
+    Redondeada,
+    Circulo,
+}
+
+/// Qué muestra un reloj.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub enum ModoReloj {
+    /// Hora local, 12 horas («3:45 p. m.»).
+    #[default]
+    Hora12,
+    /// Hora local, 24 horas («15:45»).
+    Hora24,
+    /// Tiempo en vivo desde que empezó la transmisión («EN VIVO 1:02:33»).
+    EnVivo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -385,6 +446,12 @@ pub struct Ajustes {
     pub vista_previa: bool,
     /// Componer en la GPU dedicada (más potencia; la integrada no alcanza con muchas fuentes). Se aplica al reiniciar.
     pub gpu_dedicada: bool,
+    /// Video del stinger (MOV con transparencia o MP4).
+    pub stinger_ruta: Option<String>,
+    /// Momento del stinger en que cambia la escena (ms).
+    pub stinger_corte_ms: u32,
+    /// Retraso de seguridad de la transmisión (segundos; 0 = sin retraso).
+    pub retraso_s: u32,
 }
 
 impl Default for Ajustes {
@@ -408,6 +475,9 @@ impl Default for Ajustes {
             transicion_ms: 300,
             vista_previa: true,
             gpu_dedicada: true,
+            stinger_ruta: None,
+            stinger_corte_ms: 500,
+            retraso_s: 0,
         }
     }
 }
@@ -685,6 +755,8 @@ impl Proyecto {
         p.ajustes.ancho = p.ajustes.ancho.clamp(320, 3840) & !1;
         p.ajustes.alto = p.ajustes.alto.clamp(240, 2160) & !1;
         p.ajustes.transicion_ms = p.ajustes.transicion_ms.min(3000);
+        p.ajustes.stinger_corte_ms = p.ajustes.stinger_corte_ms.min(10_000);
+        p.ajustes.retraso_s = p.ajustes.retraso_s.min(120);
         // Los chats guardados toman siempre el estilo actual del chat.
         for capa in p.escenas.iter_mut().flat_map(|e| e.capas.iter_mut()) {
             if let Fuente::Navegador { url, css, .. } = &mut capa.fuente {
@@ -755,6 +827,17 @@ mod tests_nuevos {
             ..Filtros::default()
         };
         assert_eq!(e.uv(), [1.0, 0.0, -1.0, 1.0]);
+        // Círculo: centro cuadrado de una imagen 16:9, también con espejo.
+        let c = Filtros {
+            forma: Forma::Circulo,
+            ..Default::default()
+        };
+        let uv = c.uv_para(16.0 / 9.0);
+        assert!((uv[2] - 9.0 / 16.0).abs() < 1e-5 && (uv[0] - 7.0 / 32.0).abs() < 1e-5);
+        assert_eq!(c.aspecto(16.0 / 9.0), 1.0);
+        let ce = Filtros { espejo: true, ..c };
+        let uv = ce.uv_para(16.0 / 9.0);
+        assert!(uv[2] < 0.0 && (uv[2] + 9.0 / 16.0).abs() < 1e-5);
         // Valores absurdos no rompen nada.
         let mal = Filtros {
             recorte: [9.0, f32::NAN, -1.0, 0.0],

@@ -35,6 +35,9 @@ actions!(
         AgregarEncuesta,
         AgregarSubtitulos,
         AgregarResultados,
+        AgregarReloj,
+        AgregarTiempoEnVivo,
+        Tapar,
         AlternarVideo,
         AlternarTemporizador,
         Proyector,
@@ -117,6 +120,9 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
     en_estudio!(AgregarEncuesta, |e, cx| e.agregar_tipo(14, cx));
     en_estudio!(AgregarSubtitulos, |e, cx| e.agregar_tipo(15, cx));
     en_estudio!(AgregarResultados, |e, cx| e.agregar_tipo(16, cx));
+    en_estudio!(AgregarReloj, |e, cx| e.agregar_tipo(17, cx));
+    en_estudio!(AgregarTiempoEnVivo, |e, cx| e.agregar_tipo(18, cx));
+    en_estudio!(Tapar, |e, cx| e.tapar(cx));
     en_estudio!(AlternarVideo, |e, cx| e.alternar_video(cx));
     en_estudio!(Proyector, |e, cx| e.alternar_proyector(cx));
     en_estudio!(AlternarTemporizador, |e, cx| e.alternar_temporizador(cx));
@@ -151,6 +157,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
         KeyBinding::new("cmd-z", Deshacer, None),
         KeyBinding::new("cmd-t", AlternarTemporizador, None),
         KeyBinding::new("cmd-shift-v", AlternarVideo, None),
+        KeyBinding::new("cmd-shift-t", Tapar, None),
         KeyBinding::new("cmd-shift-f", Proyector, None),
         KeyBinding::new("cmd-shift-p", AgregarPresentacion, None),
         // Presentaciones: flechas y los controles de diapositivas (envían Re Pág / Av Pág).
@@ -235,6 +242,8 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
                 MenuItem::action("Temporizador de debate…", AgregarTemporizador),
                 MenuItem::action("Pantalla de espera (cuenta regresiva)…", AgregarCuenta),
                 MenuItem::action("Tablero de resultados…", AgregarResultados),
+                MenuItem::action("Reloj", AgregarReloj),
+                MenuItem::action("Tiempo en vivo", AgregarTiempoEnVivo),
                 MenuItem::separator(),
                 MenuItem::action("Otra fuente…", AgregarFuente),
             ],
@@ -250,6 +259,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
                 MenuItem::action("Página anterior", PaginaAnterior),
                 MenuItem::action("Iniciar / pausar temporizador", AlternarTemporizador),
                 MenuItem::action("Reproducir / pausar video", AlternarVideo),
+                MenuItem::action("Tapar (retraso de seguridad)", Tapar),
                 MenuItem::separator(),
                 MenuItem::action("Abrir carpeta de grabaciones", AbrirGrabaciones),
             ],
