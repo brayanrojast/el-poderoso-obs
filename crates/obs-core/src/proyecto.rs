@@ -106,6 +106,11 @@ pub enum Fuente {
         color: u32,
         fondo: Option<u32>,
     },
+    /// PDF (o PowerPoint/Keynote convertido a PDF). `pagina` empieza en 1.
+    Presentacion {
+        ruta: String,
+        pagina: u32,
+    },
     /// Página web (alertas, chat). La URL puede llevar un token privado: no escribirla en logs.
     Navegador {
         url: String,
@@ -123,6 +128,7 @@ impl Fuente {
             Fuente::Imagen { .. } => "▨",
             Fuente::Texto { .. } => "T",
             Fuente::Navegador { .. } => "◍",
+            Fuente::Presentacion { .. } => "▤",
         }
     }
 
@@ -134,6 +140,7 @@ impl Fuente {
             Fuente::Imagen { .. } => "Imagen",
             Fuente::Texto { .. } => "Texto",
             Fuente::Navegador { .. } => "Navegador",
+            Fuente::Presentacion { .. } => "Presentación",
         }
     }
 }
@@ -295,6 +302,8 @@ pub struct Ajustes {
     pub transicion_ms: u32,
     /// Vista previa encendida (apagarla ahorra CPU; la transmisión no cambia).
     pub vista_previa: bool,
+    /// Componer en la GPU dedicada (más potencia, más calor). Se aplica al reiniciar.
+    pub gpu_dedicada: bool,
 }
 
 impl Default for Ajustes {
@@ -317,6 +326,7 @@ impl Default for Ajustes {
             transicion: Transicion::Fundido,
             transicion_ms: 300,
             vista_previa: true,
+            gpu_dedicada: false,
         }
     }
 }
@@ -465,6 +475,30 @@ impl Proyecto {
         self.escenas.len() - 1
     }
 
+    /// Pasa de página en una presentación (`delta` = +1 siguiente, -1 anterior), sin salir de 1..=total.
+    pub fn pasar_pagina(&mut self, id: u64, delta: i32, total: u32) -> bool {
+        let Some(c) = self.capa_mut(id) else {
+            return false;
+        };
+        let Fuente::Presentacion { pagina, .. } = &mut c.fuente else {
+            return false;
+        };
+        let nueva = (*pagina as i64 + delta as i64).clamp(1, total.max(1) as i64) as u32;
+        let cambio = nueva != *pagina;
+        *pagina = nueva;
+        cambio
+    }
+
+    /// Presentación a controlar: la capa elegida si es una, o la de más arriba visible en la escena.
+    pub fn presentacion_activa(&self, seleccion: Option<u64>) -> Option<u64> {
+        let es = |c: &&Capa| matches!(c.fuente, Fuente::Presentacion { .. });
+        let capas = &self.escena().capas;
+        seleccion
+            .and_then(|id| capas.iter().find(|c| c.id == id).filter(es))
+            .or_else(|| capas.iter().rev().filter(|c| c.visible).find(es))
+            .map(|c| c.id)
+    }
+
     pub fn capa_mut(&mut self, id: u64) -> Option<&mut Capa> {
         self.escena_mut().capas.iter_mut().find(|c| c.id == id)
     }
@@ -548,6 +582,28 @@ mod tests_nuevos {
             ..Filtros::default()
         };
         assert!(mal.uv().iter().all(|v| v.is_finite()) && mal.uv()[2] > 0.0);
+    }
+
+    #[test]
+    fn pasar_pagina_no_sale_del_rango() {
+        let mut p = Proyecto::default();
+        let id = p.agregar_capa(
+            "pdf".into(),
+            Fuente::Presentacion {
+                ruta: "a.pdf".into(),
+                pagina: 1,
+            },
+            Rect::COMPLETO,
+            Rect::COMPLETO,
+        );
+        assert!(!p.pasar_pagina(id, -1, 3));
+        assert!(p.pasar_pagina(id, 1, 3));
+        assert!(p.pasar_pagina(id, 5, 3));
+        assert!(matches!(
+            p.escena().capas[0].fuente,
+            Fuente::Presentacion { pagina: 3, .. }
+        ));
+        assert_eq!(p.presentacion_activa(None), Some(id));
     }
 
     #[test]

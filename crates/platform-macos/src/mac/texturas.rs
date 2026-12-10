@@ -25,6 +25,11 @@ fn info_bgra() -> u32 {
     CGImageAlphaInfo::PremultipliedFirst.0 | CGBitmapInfo::ByteOrder32Little.0
 }
 
+/// Contexto de CoreGraphics que dibuja en `datos` (BGRA premultiplicado).
+pub fn contexto_bgra(ancho: usize, alto: usize, datos: &mut [u8]) -> Option<CFRetained<CGContext>> {
+    contexto(ancho, alto, datos)
+}
+
 fn contexto(ancho: usize, alto: usize, datos: &mut [u8]) -> Option<CFRetained<CGContext>> {
     let espacio = CGColorSpace::new_device_rgb()?;
     unsafe {
@@ -164,4 +169,71 @@ pub fn renderizar_texto(
         alto: h,
         bgra: datos,
     })
+}
+
+/// Duración de un cuadro de GIF en segundos (como los navegadores: muy corto = 0,1 s).
+fn retraso_gif(src: &objc2_image_io::CGImageSource, i: usize) -> f32 {
+    use objc2_core_foundation::CFNumber;
+    use objc2_image_io::{
+        kCGImagePropertyGIFDelayTime, kCGImagePropertyGIFDictionary,
+        kCGImagePropertyGIFUnclampedDelayTime,
+    };
+    let leer = || -> Option<f32> {
+        let props = unsafe { src.properties_at_index(i, None) }?;
+        let gif = unsafe { props.value((kCGImagePropertyGIFDictionary as *const CFString).cast()) };
+        let gif = unsafe { (gif as *const CFType).as_ref() }?.downcast_ref::<CFDictionary>()?;
+        for clave in [unsafe { kCGImagePropertyGIFUnclampedDelayTime }, unsafe {
+            kCGImagePropertyGIFDelayTime
+        }] {
+            let v = unsafe { gif.value((clave as *const CFString).cast()) };
+            if let Some(n) =
+                unsafe { (v as *const CFType).as_ref() }.and_then(|v| v.downcast_ref::<CFNumber>())
+            {
+                if let Some(s) = n.as_f64() {
+                    return Some(s as f32);
+                }
+            }
+        }
+        None
+    };
+    match leer() {
+        Some(s) if s >= 0.02 => s,
+        _ => 0.1,
+    }
+}
+
+/// Cuadros de una imagen animada (GIF) con su duración. Una imagen fija da un solo cuadro.
+/// Se limita la memoria total a unos 200 MB reduciendo el tamaño si hace falta.
+pub fn cargar_animacion(ruta: &str) -> Result<Vec<(ImagenCpu, f32)>, String> {
+    use objc2_core_foundation::CFURL;
+    use objc2_image_io::CGImageSource;
+    let url = CFURL::from_file_path(ruta).ok_or("ruta no válida")?;
+    let src = unsafe { CGImageSource::with_url(&url, None) }
+        .ok_or_else(|| format!("no se pudo abrir {ruta}"))?;
+    let n = unsafe { src.count() }.min(500);
+    if n == 0 {
+        return Err("la imagen está vacía".into());
+    }
+    let primera = unsafe { src.image_at_index(0, None) }.ok_or("formato no soportado")?;
+    let (w, h) = (
+        CGImage::width(Some(&primera)).max(1),
+        CGImage::height(Some(&primera)).max(1),
+    );
+    let presupuesto = 200.0 * 1024.0 * 1024.0;
+    let por_cuadro = presupuesto / n as f64;
+    let escala = (por_cuadro / (w * h * 4) as f64).sqrt().min(1.0);
+    let max = (((w.max(h)) as f64 * escala) as usize).clamp(64, 1920);
+    let mut cuadros = Vec::with_capacity(n);
+    for i in 0..n {
+        let Some(img) = (unsafe { src.image_at_index(i, None) }) else {
+            continue;
+        };
+        if let Some(c) = de_cgimage(&img, max) {
+            cuadros.push((c, retraso_gif(&src, i)));
+        }
+    }
+    if cuadros.is_empty() {
+        return Err("no se pudo leer ningún cuadro".into());
+    }
+    Ok(cuadros)
 }

@@ -295,6 +295,7 @@ fn icono_fuente(f: &Fuente) -> &'static str {
         Fuente::Imagen { .. } => "image",
         Fuente::Texto { .. } => "type",
         Fuente::Navegador { .. } => "globe",
+        Fuente::Presentacion { .. } => "presentation",
     }
 }
 
@@ -544,13 +545,14 @@ impl Estudio {
             );
         match em {
             Emergente::Fuentes(p) => {
-                let tipos: [(&'static str, &'static str, &'static str); 6] = [
+                let tipos: [(&'static str, &'static str, &'static str); 7] = [
                     ("monitor", "Pantalla", "Todo lo que se ve en un monitor"),
                     ("app-window", "Ventana", "Solo una app"),
                     ("video", "Cámara", "Webcam o cámara externa"),
                     ("image", "Imagen", "PNG o JPG: logos, marcos, fondos"),
                     ("type", "Texto", "Títulos y avisos"),
                     ("globe", "Navegador", "Alertas, chat o cualquier página web"),
+                    ("presentation", "Presentación", "PDF, PowerPoint o Keynote"),
                 ];
                 let menu = caja_menu(t, 270.)
                     .child(
@@ -940,6 +942,37 @@ impl Estudio {
                             .child("Apagarla ahorra CPU durante la transmisión"),
                     ),
             ))
+            .child(fila(
+                t,
+                "GPU",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_1()
+                            .child(
+                                chip_sel(t, "gpu-int", "Integrada (menos calor)", !a.gpu_dedicada)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.elegir_gpu(false, cx)),
+                                    ),
+                            )
+                            .child(
+                                chip_sel(t, "gpu-ded", "Dedicada AMD", a.gpu_dedicada).on_click(
+                                    cx.listener(|this, _, _, cx| this.elegir_gpu(true, cx)),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.tenue)
+                            .child("Se aplica al volver a abrir la app."),
+                    ),
+            ))
             .child(titulo_seccion(t, "APARIENCIA"))
             .child(fila(
                 t,
@@ -1324,6 +1357,35 @@ impl Estudio {
                     .when(vertical, |d| d.child(self.lienzo(Lienzo::Vertical, t, cx).w(relative(0.24)))),
             )
             .when(self.seleccion.is_some(), |d| d.child(self.barra_colocar(t, cx)))
+            .when_some(self.estado_presentacion(), |d, (pag, total, nombre)| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_center()
+                        .items_center()
+                        .gap_2()
+                        .child(ico("presentation", 14., t.tenue))
+                        .child(div().text_xs().text_color(t.tenue).max_w(px(240.)).truncate().child(nombre))
+                        .child(
+                            icono_boton(t, "pag-ant", "chevron-left")
+                                .border_1()
+                                .border_color(t.borde)
+                                .on_click(cx.listener(|this, _, _, cx| this.pagina(-1, cx))),
+                        )
+                        .child(div().min_w(px(90.)).text_center().child(if total > 0 {
+                            format!("Página {pag} / {total}")
+                        } else {
+                            format!("Página {pag}")
+                        }))
+                        .child(
+                            icono_boton(t, "pag-sig", "chevron-right")
+                                .border_1()
+                                .border_color(t.borde)
+                                .on_click(cx.listener(|this, _, _, cx| this.pagina(1, cx))),
+                        ),
+                )
+            })
     }
 
     fn lienzo(&self, lienzo: Lienzo, t: &Tema, cx: &Oyente) -> Div {

@@ -23,6 +23,8 @@ actions!(
         YaVuelvo,
         Marcador,
         Estadisticas,
+        PaginaSiguiente,
+        PaginaAnterior,
         LienzoVertical,
         CambiarTema,
         Escena1,
@@ -90,6 +92,8 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
     en_estudio!(Rehacer, |e, cx| e.rehacer(cx));
     en_estudio!(YaVuelvo, |e, cx| e.alternar_pausa(cx));
     en_estudio!(Marcador, |e, cx| e.marcador(cx));
+    en_estudio!(PaginaSiguiente, |e, cx| e.pagina(1, cx));
+    en_estudio!(PaginaAnterior, |e, cx| e.pagina(-1, cx));
     en_estudio!(Estadisticas, |e, cx| e
         .abrir_emergente(Emergente::Estadisticas, cx));
     en_estudio!(LienzoVertical, |e, cx| e.alternar_vertical(cx));
@@ -117,6 +121,11 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
         KeyBinding::new("cmd-shift-r", Grabar, None),
         KeyBinding::new("cmd-,", Ajustes, None),
         KeyBinding::new("cmd-z", Deshacer, None),
+        // Presentaciones: flechas y los controles de diapositivas (envían Re Pág / Av Pág).
+        KeyBinding::new("right", PaginaSiguiente, None),
+        KeyBinding::new("left", PaginaAnterior, None),
+        KeyBinding::new("pagedown", PaginaSiguiente, None),
+        KeyBinding::new("pageup", PaginaAnterior, None),
         KeyBinding::new("cmd-shift-z", Rehacer, None),
         KeyBinding::new("cmd-b", YaVuelvo, None),
         KeyBinding::new("cmd-shift-m", Marcador, None),
@@ -182,6 +191,9 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
                 MenuItem::action("Transmitir / Detener", Transmitir),
                 MenuItem::action("Grabar / Detener", Grabar),
                 MenuItem::action("Poner marcador", Marcador),
+                MenuItem::separator(),
+                MenuItem::action("Página siguiente", PaginaSiguiente),
+                MenuItem::action("Página anterior", PaginaAnterior),
                 MenuItem::separator(),
                 MenuItem::action("Abrir carpeta de grabaciones", AbrirGrabaciones),
             ],

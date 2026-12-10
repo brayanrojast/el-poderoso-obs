@@ -8,6 +8,7 @@ use super::entrada_audio::EntradaAudio;
 use super::gpu::Gpu;
 use super::navegador::{self, Navegador};
 use super::pantalla::Captura;
+use super::presentacion::Presentacion;
 use super::ranura::Ranura;
 use super::texturas::{self, ImagenCpu};
 use obs_core::clock::{Reloj, RitmoFijo};
@@ -37,6 +38,7 @@ pub enum ClaveFuente {
         fondo: Option<u32>,
     },
     Navegador(UrlPrivada, u32, u32),
+    Presentacion(String),
 }
 
 /// URL que no se muestra completa en los logs (lleva tokens de alertas o chat).
@@ -70,6 +72,7 @@ impl ClaveFuente {
             Fuente::Navegador { url, ancho, alto } => {
                 ClaveFuente::Navegador(UrlPrivada(url.clone()), *ancho, *alto)
             }
+            Fuente::Presentacion { ruta, .. } => ClaveFuente::Presentacion(ruta.clone()),
         }
     }
 }
@@ -79,6 +82,25 @@ enum Viva {
     Av(SesionAv),
     Imagen(Arc<ImagenCpu>),
     Navegador(Navegador),
+    Presentacion(Presentacion),
+    /// GIF animado: cuadros con su duración, y cuándo empezó.
+    Animada(Vec<(Arc<ImagenCpu>, f32)>, f32, std::time::Instant),
+}
+
+/// Cuadro de una animación según el tiempo (en bucle).
+fn cuadro(
+    cuadros: &[(Arc<ImagenCpu>, f32)],
+    total: f32,
+    inicio: std::time::Instant,
+) -> Option<Arc<ImagenCpu>> {
+    let mut t = inicio.elapsed().as_secs_f32() % total.max(0.01);
+    for (img, d) in cuadros {
+        if t < *d {
+            return Some(img.clone());
+        }
+        t -= d;
+    }
+    cuadros.last().map(|c| c.0.clone())
 }
 
 /// Estado de una fuente para la interfaz.
@@ -86,6 +108,8 @@ enum Viva {
 pub struct InfoFuente {
     pub error: Option<String>,
     pub aspecto: Option<f32>,
+    /// Páginas, si es una presentación.
+    pub paginas: Option<usize>,
 }
 
 #[derive(Default)]
@@ -96,8 +120,10 @@ struct Fuentes {
 }
 
 impl Fuentes {
-    fn origen(&self, c: &ClaveFuente) -> Option<OrigenCapa> {
+    fn origen(&self, c: &ClaveFuente, pagina: u32) -> Option<OrigenCapa> {
         match self.vivas.get(c)? {
+            Viva::Presentacion(p) => p.imagen(pagina as usize).map(OrigenCapa::Imagen),
+            Viva::Animada(cs, total, inicio) => cuadro(cs, *total, *inicio).map(OrigenCapa::Imagen),
             Viva::Captura(x) => x.ranura.tomar().map(OrigenCapa::Pixel),
             Viva::Av(x) => x.ranura.tomar().map(OrigenCapa::Pixel),
             Viva::Imagen(i) => Some(OrigenCapa::Imagen(i.clone())),
@@ -111,12 +137,16 @@ impl Fuentes {
             Viva::Av(x) => x.ranura.aspecto(),
             Viva::Imagen(i) => Some(i.ancho as f32 / i.alto.max(1) as f32),
             Viva::Navegador(n) => Some(n.aspecto()),
+            Viva::Presentacion(p) => Some(p.aspecto()),
+            Viva::Animada(cs, _, _) => cs
+                .first()
+                .map(|(i, _)| i.ancho as f32 / i.alto.max(1) as f32),
         }
     }
 }
 
 /// Capa lista para un lienzo: fuente, posición, filtros y opacidad.
-type CapasLienzo = Vec<(ClaveFuente, Rect, Filtros, f32)>;
+type CapasLienzo = Vec<(ClaveFuente, Rect, Filtros, f32, u32)>;
 
 /// Parámetros de croma para la GPU.
 fn croma_de(f: &Filtros) -> ParamCroma {
@@ -142,6 +172,8 @@ struct CapaRender {
     horizontal: Rect,
     vertical: Rect,
     filtros: Filtros,
+    /// Página de una presentación (0 si no es una).
+    pagina: u32,
 }
 
 struct Escenario {
@@ -175,7 +207,7 @@ impl Escenario {
                 .chain(self.capas.iter().map(|c| (c, t)))
                 .map(|(c, op)| {
                     let r = if vertical { c.vertical } else { c.horizontal };
-                    (c.clave.clone(), r, c.filtros, op)
+                    (c.clave.clone(), r, c.filtros, op, c.pagina)
                 })
                 .collect()
         };
@@ -236,7 +268,8 @@ pub struct Motor {
 impl Motor {
     pub fn nuevo(ajustes: &Ajustes) -> Result<Motor, String> {
         let reloj = Reloj::nuevo();
-        let gpu = Arc::new(Gpu::nueva().ok_or("No hay GPU compatible con Metal")?);
+        let gpu =
+            Arc::new(Gpu::nueva(ajustes.gpu_dedicada).ok_or("No hay GPU compatible con Metal")?);
         let gpu_nombre = gpu.nombre();
         let compositor = Compositor::nuevo(gpu.clone())?;
         let (audio, entrada_mic, entrada_sistema) = MotorAudio::nuevo(reloj);
@@ -345,6 +378,10 @@ impl Motor {
                 horizontal: c.horizontal,
                 vertical: c.vertical,
                 filtros: c.filtros,
+                pagina: match &c.fuente {
+                    Fuente::Presentacion { pagina, .. } => *pagina,
+                    _ => 0,
+                },
             })
             .collect();
         let escena_id = p.escena().id;
@@ -389,6 +426,10 @@ impl Motor {
         InfoFuente {
             error: g.errores.get(&k).map(|e| e.0.clone()),
             aspecto: g.aspecto(&k),
+            paginas: match g.vivas.get(&k) {
+                Some(Viva::Presentacion(p)) => Some(p.total()),
+                _ => None,
+            },
         }
     }
 
@@ -647,8 +688,25 @@ fn hilo_fuentes(
                 ClaveFuente::Pantalla(id) => Captura::pantalla(*id, fps).map(Viva::Captura),
                 ClaveFuente::Ventana(id) => Captura::ventana(*id, fps).map(Viva::Captura),
                 ClaveFuente::Camara(id) => SesionAv::camara(id).map(Viva::Av),
+                ClaveFuente::Imagen(ruta) if ruta.to_lowercase().ends_with(".gif") => {
+                    texturas::cargar_animacion(ruta).map(|mut cs| {
+                        if cs.len() == 1 {
+                            Viva::Imagen(Arc::new(cs.remove(0).0))
+                        } else {
+                            let total = cs.iter().map(|c| c.1).sum();
+                            Viva::Animada(
+                                cs.into_iter().map(|(i, d)| (Arc::new(i), d)).collect(),
+                                total,
+                                std::time::Instant::now(),
+                            )
+                        }
+                    })
+                }
                 ClaveFuente::Imagen(ruta) => {
                     texturas::cargar_imagen(ruta).map(|i| Viva::Imagen(Arc::new(i)))
+                }
+                ClaveFuente::Presentacion(ruta) => {
+                    Presentacion::abrir(ruta).map(Viva::Presentacion)
                 }
                 ClaveFuente::Texto {
                     texto,
@@ -747,9 +805,9 @@ fn hilo_compositor(
             let aspecto_lienzo = lienzo.ancho as f32 / lienzo.alto.max(1) as f32;
             capas
                 .iter()
-                .filter(|(_, _, _, op)| *op > 0.0)
-                .filter_map(|(k, r, f, op)| {
-                    let origen = g.origen(k)?;
+                .filter(|(_, _, _, op, _)| *op > 0.0)
+                .filter_map(|(k, r, f, op, pagina)| {
+                    let origen = g.origen(k, *pagina)?;
                     let a = f.aspecto(g.aspecto(k).unwrap_or(aspecto_lienzo));
                     let r = r.ajustar(a, aspecto_lienzo);
                     Some(CapaDibujo {

@@ -2,7 +2,7 @@
 //!
 //! Solo guarda escenas (no destinos ni ajustes). Cambiar de escena activa no cuenta como paso.
 
-use crate::proyecto::{Escena, Proyecto};
+use crate::proyecto::{Escena, Fuente, Proyecto};
 
 const MAXIMO: usize = 100;
 
@@ -18,6 +18,10 @@ impl Historial {
     pub fn registrar(&mut self, p: &Proyecto) {
         match &self.actual {
             Some(a) if *a == p.escenas => {}
+            // Pasar de página en una presentación no es un paso para deshacer.
+            Some(a) if sin_paginas(a) == sin_paginas(&p.escenas) => {
+                self.actual = Some(p.escenas.clone());
+            }
             Some(_) => {
                 let anterior = self.actual.replace(p.escenas.clone()).unwrap();
                 self.atras.push(anterior);
@@ -63,6 +67,16 @@ impl Historial {
     fn sanear(p: &mut Proyecto) {
         p.escena_activa = p.escena_activa.min(p.escenas.len().saturating_sub(1));
     }
+}
+
+fn sin_paginas(escenas: &[Escena]) -> Vec<Escena> {
+    let mut e = escenas.to_vec();
+    for c in e.iter_mut().flat_map(|e| e.capas.iter_mut()) {
+        if let Fuente::Presentacion { pagina, .. } = &mut c.fuente {
+            *pagina = 0;
+        }
+    }
+    e
 }
 
 #[cfg(test)]

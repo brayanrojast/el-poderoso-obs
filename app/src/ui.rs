@@ -276,6 +276,14 @@ impl Estudio {
         }
     }
 
+    pub fn elegir_gpu(&mut self, dedicada: bool, cx: &mut Context<Self>) {
+        if self.proyecto.ajustes.gpu_dedicada != dedicada {
+            self.proyecto.ajustes.gpu_dedicada = dedicada;
+            self.avisar("Cierra y vuelve a abrir la app para cambiar de GPU");
+            self.cambio(cx);
+        }
+    }
+
     pub fn refrescar_lienzos(&self, cx: &mut Context<Self>) {
         if let Some(l) = &self.vista_lienzos {
             l.update(cx, |_, cx| cx.notify());
@@ -701,6 +709,7 @@ impl Estudio {
             3 => self.pedir_imagen(cx),
             4 => self.pedir_texto(None),
             5 => self.pedir_navegador(None),
+            6 => self.pedir_presentacion(cx),
             _ => {}
         }
     }
@@ -1085,6 +1094,108 @@ impl Estudio {
             if id.is_some() { "Guardar" } else { "Agregar" },
         );
         self.pendientes.push(Pendiente::Texto(id, rx));
+    }
+
+    /// Agrega una presentación: PDF directo; PowerPoint o Keynote se convierten a PDF con Keynote
+    /// (o PowerPoint si está instalado), en segundo plano.
+    pub fn pedir_presentacion(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Agregar presentación".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(rutas))) = rx.await else {
+                return;
+            };
+            let Some(r) = rutas.into_iter().next() else {
+                return;
+            };
+            let ext = r
+                .extension()
+                .map(|e| e.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let pdf = if ext == "pdf" {
+                Ok(r.clone())
+            } else if ["ppt", "pptx", "key", "odp"].contains(&ext.as_str()) {
+                let _ = this.update(cx, |v, cx| {
+                    v.avisar("Convirtiendo la presentación a PDF…");
+                    v.refrescar(cx);
+                });
+                let entrada = r.clone();
+                cx.background_executor()
+                    .spawn(async move { convertir_a_pdf(&entrada) })
+                    .await
+            } else {
+                Err("Elige un PDF, PowerPoint (.pptx) o Keynote (.key)".to_string())
+            };
+            let _ = this.update(cx, |v, cx| match pdf {
+                Ok(pdf) => {
+                    let nombre = r
+                        .file_stem()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or("Presentación".into());
+                    v.agregar_capa(
+                        nombre,
+                        Fuente::Presentacion {
+                            ruta: pdf.to_string_lossy().to_string(),
+                            pagina: 1,
+                        },
+                        Rect::COMPLETO,
+                        Rect {
+                            x: 0.0,
+                            y: 0.3,
+                            w: 1.0,
+                            h: 0.4,
+                        },
+                        16.0 / 9.0,
+                        cx,
+                    );
+                    v.avisar("Usa ← → (o el control de diapositivas) para pasar de página");
+                }
+                Err(e) => {
+                    log::warn!("Presentación: {e}");
+                    v.avisar(e);
+                    v.refrescar(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Pasa de página en la presentación elegida (o la visible de más arriba).
+    pub fn pagina(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let Some(id) = self.proyecto.presentacion_activa(self.seleccion) else {
+            return;
+        };
+        let total = self
+            .proyecto
+            .escena()
+            .capas
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| self.motor.as_ref()?.info_fuente(&c.fuente).paginas)
+            .unwrap_or(1) as u32;
+        if self.proyecto.pasar_pagina(id, delta, total) {
+            self.cambio(cx);
+        }
+    }
+
+    /// (página, total, nombre) de la presentación activa, para la barra de control.
+    pub fn estado_presentacion(&self) -> Option<(u32, usize, String)> {
+        let id = self.proyecto.presentacion_activa(self.seleccion)?;
+        let c = self.proyecto.escena().capas.iter().find(|c| c.id == id)?;
+        let Fuente::Presentacion { pagina, .. } = &c.fuente else {
+            return None;
+        };
+        let total = self
+            .motor
+            .as_ref()?
+            .info_fuente(&c.fuente)
+            .paginas
+            .unwrap_or(0);
+        Some((*pagina, total, c.nombre.clone()))
     }
 
     /// Nueva fuente de navegador (`id` = None) o edición de una existente.
@@ -1962,4 +2073,71 @@ fn resumen(t: &str) -> String {
 pub fn duracion(d: Duration) -> String {
     let s = d.as_secs();
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
+}
+
+/// Convierte PowerPoint o Keynote a PDF (junto al archivo original) con Keynote, o PowerPoint
+/// si Keynote no está. Si ya existe un PDF más nuevo que el original, se usa ese.
+fn convertir_a_pdf(entrada: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let salida = entrada.with_extension("pdf");
+    let fecha = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    if let (Some(a), Some(b)) = (fecha(entrada), fecha(&salida)) {
+        if b >= a {
+            return Ok(salida);
+        }
+    }
+    let (e, s) = (entrada.to_string_lossy(), salida.to_string_lossy());
+    let keynote = [
+        "on run argv",
+        "set entrada to POSIX file (item 1 of argv)",
+        "set salida to POSIX file (item 2 of argv)",
+        "tell application \"Keynote\"",
+        "set d to open entrada",
+        "export d to salida as PDF",
+        "close d saving no",
+        "end tell",
+        "end run",
+    ];
+    let powerpoint = [
+        "on run argv",
+        "set entrada to POSIX file (item 1 of argv)",
+        "set salida to (item 2 of argv)",
+        "tell application \"Microsoft PowerPoint\"",
+        "open entrada",
+        "save active presentation in salida as save as PDF",
+        "close active presentation saving no",
+        "end tell",
+        "end run",
+    ];
+    let correr = |lineas: &[&str]| -> Result<(), String> {
+        let mut c = std::process::Command::new("osascript");
+        for l in lineas {
+            c.arg("-e").arg(l);
+        }
+        let out = c.arg(&*e).arg(&*s).output().map_err(|x| x.to_string())?;
+        if out.status.success() && salida.exists() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    };
+    let hay = |app: &str| std::path::Path::new(&format!("/Applications/{app}.app")).exists();
+    let mut errores = Vec::new();
+    if hay("Keynote") {
+        match correr(&keynote) {
+            Ok(()) => return Ok(salida),
+            Err(x) => errores.push(format!("Keynote: {x}")),
+        }
+    }
+    if hay("Microsoft PowerPoint") {
+        match correr(&powerpoint) {
+            Ok(()) => return Ok(salida),
+            Err(x) => errores.push(format!("PowerPoint: {x}")),
+        }
+    }
+    if errores.is_empty() {
+        Err("Para PowerPoint instala Keynote (gratis en la App Store) o exporta la presentación como PDF".into())
+    } else {
+        log::warn!("Conversión a PDF: {}", errores.join(" | "));
+        Err("No se pudo convertir. Exporta la presentación como PDF y agrégala de nuevo".into())
+    }
 }

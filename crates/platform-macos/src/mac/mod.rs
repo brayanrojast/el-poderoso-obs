@@ -11,6 +11,7 @@ pub mod motor;
 pub mod navegador;
 pub mod pantalla;
 pub mod permisos;
+pub mod presentacion;
 pub mod ranura;
 pub mod texturas;
 
