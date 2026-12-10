@@ -108,6 +108,9 @@ pub struct Compositor {
     muestreo: Retained<ProtocolObject<dyn MTLSamplerState>>,
     /// Texturas de imágenes/texto ya subidas, por puntero del Arc.
     subidas: HashMap<usize, (std::sync::Weak<ImagenCpu>, Textura)>,
+    /// Texturas de imágenes que ya no se usan, para reutilizarlas con el mismo tamaño
+    /// (el chat y el temporizador cambian de imagen seguido: crear una textura nueva cada vez cuesta).
+    libres: Vec<Textura>,
     /// Tiempos del último `componer` (µs): subir imágenes y esperar a la GPU.
     pub us_subida: u64,
     pub us_gpu: u64,
@@ -184,6 +187,7 @@ impl Compositor {
             pipeline_croma,
             muestreo,
             subidas: HashMap::new(),
+            libres: Vec::new(),
             us_subida: 0,
             us_gpu: 0,
             frames: 0,
@@ -289,18 +293,14 @@ impl Compositor {
     }
 
     fn subir_nueva(&mut self, img: &Arc<ImagenCpu>, clave: usize) -> Option<Textura> {
-        let td = unsafe {
-            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-                MTLPixelFormat::BGRA8Unorm,
-                img.ancho,
-                img.alto,
-                false,
-            )
+        let t = match self
+            .libres
+            .iter()
+            .position(|t| t.width() == img.ancho && t.height() == img.alto)
+        {
+            Some(i) => self.libres.swap_remove(i),
+            None => self.textura_nueva(img)?,
         };
-        td.setUsage(MTLTextureUsage::ShaderRead);
-        // Managed: la CPU escribe una vez, la GPU dedicada guarda su copia.
-        td.setStorageMode(MTLStorageMode::Managed);
-        let t = self.gpu.device.newTextureWithDescriptor(&td)?;
         let region = MTLRegion {
             origin: MTLOrigin { x: 0, y: 0, z: 0 },
             size: MTLSize {
@@ -321,12 +321,40 @@ impl Compositor {
         Some(t)
     }
 
+    fn textura_nueva(&self, img: &ImagenCpu) -> Option<Textura> {
+        let td = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                img.ancho,
+                img.alto,
+                false,
+            )
+        };
+        td.setUsage(MTLTextureUsage::ShaderRead);
+        // Managed: la CPU escribe una vez, la GPU dedicada guarda su copia.
+        td.setStorageMode(MTLStorageMode::Managed);
+        self.gpu.device.newTextureWithDescriptor(&td)
+    }
+
     /// Dibuja las capas y devuelve el frame NV12 listo para la preview y el encoder.
     pub fn componer(&mut self, lienzo: &Lienzo, capas: &[CapaDibujo]) -> Option<PixelBuffer> {
         self.us_subida = 0;
         self.us_gpu = 0;
         // Limpiar texturas de imágenes que ya no se usan.
-        self.subidas.retain(|_, (w, _)| w.strong_count() > 0);
+        // La GPU ya terminó el frame anterior (`componer` la espera), así que se pueden reutilizar.
+        let libres = &mut self.libres;
+        self.subidas.retain(|_, (w, t)| {
+            let viva = w.strong_count() > 0;
+            if !viva {
+                libres.push(t.clone());
+            }
+            viva
+        });
+        // Guardar pocas: las más recientes.
+        if self.libres.len() > 6 {
+            let sobran = self.libres.len() - 6;
+            self.libres.drain(..sobran);
+        }
 
         let mut salida: *mut CVPixelBuffer = ptr::null_mut();
         let st = unsafe {
