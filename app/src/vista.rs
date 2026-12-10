@@ -1,46 +1,44 @@
 //! Cómo se dibuja el estudio. Toda la lógica está en ui.rs.
+//!
+//! Distribución: barra de título, lienzos arriba (horizontal y vertical lado a lado),
+//! panel inferior con escenas, fuentes, mezclador, destinos y controles, y barra de estado.
 
 use crate::tema::{self, Tema};
 use crate::ui::{self, Estudio};
 use crate::updater::Estado as EstadoUpd;
 use gpui::{
-    canvas, div, prelude::*, px, AnyElement, CursorStyle, Div, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, Stateful, Window,
+    canvas, div, prelude::*, px, relative, rgb, AnyElement, CursorStyle, Div, FontWeight,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Rgba, SharedString, Stateful,
+    Window,
 };
-use obs_core::proyecto::Lienzo;
+use obs_core::proyecto::{Fuente, Lienzo, Tema as TemaProyecto};
 use obs_core::publisher::EstadoDestino;
 use std::sync::atomic::Ordering;
+
+const ALTO_DOCK: f32 = 300.;
 
 impl Render for Estudio {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tema::de(self.proyecto.ajustes.tema);
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(t.fondo)
             .text_color(t.texto)
             .text_sm()
-            .child(self.barra_superior(&t, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .flex()
-                    .flex_row()
-                    .gap_3()
-                    .p_3()
-                    .child(self.columna_izquierda(&t, cx))
-                    .child(self.centro(&t, cx))
-                    .child(self.columna_derecha(&t, cx)),
-            )
+            .child(self.barra_titulo(&t, cx))
+            .child(self.zona_lienzos(&t, cx))
+            .child(self.dock(&t, cx))
+            .child(self.barra_estado(&t, cx))
             .when_some(self.aviso.as_ref().map(|a| a.0.clone()), |d, texto| {
                 d.child(
                     div()
                         .absolute()
-                        .bottom(px(18.))
-                        .left(px(0.))
-                        .right(px(0.))
+                        .bottom(px(ALTO_DOCK + 48.))
+                        .left_0()
+                        .right_0()
                         .flex()
                         .justify_center()
                         .child(
@@ -61,60 +59,18 @@ impl Render for Estudio {
 
 // ---------- Piezas reutilizables ----------
 
-fn panel(t: &Tema) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .bg(t.panel)
-        .border_1()
-        .border_color(t.borde)
-        .rounded_lg()
-        .overflow_hidden()
-}
-
-fn titulo(t: &Tema, texto: &'static str) -> Div {
-    div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_between()
-        .px_3()
-        .pt_3()
-        .pb_2()
-        .child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(t.tenue)
-                .child(texto),
-        )
-}
-
-fn boton(t: &Tema, id: impl Into<SharedString>, texto: impl Into<SharedString>) -> Stateful<Div> {
+fn icono_boton(
+    t: &Tema,
+    id: impl Into<SharedString>,
+    texto: impl Into<SharedString>,
+) -> Stateful<Div> {
     let id: SharedString = id.into();
-    let (hover, borde) = (t.panel2, t.borde);
+    let hover = t.panel2;
     div()
         .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(borde)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .child(texto.into())
-}
-
-fn chico(t: &Tema, id: impl Into<SharedString>, texto: impl Into<SharedString>) -> Stateful<Div> {
-    let id: SharedString = id.into();
-    let hover = t.borde;
-    div()
-        .id(id)
-        .w(px(22.))
+        .min_w(px(22.))
         .h(px(22.))
+        .px_1()
         .flex()
         .items_center()
         .justify_center()
@@ -126,401 +82,235 @@ fn chico(t: &Tema, id: impl Into<SharedString>, texto: impl Into<SharedString>) 
         .child(texto.into())
 }
 
-fn punto(color: gpui::Rgba) -> Div {
-    div().w(px(8.)).h(px(8.)).rounded_full().bg(color)
+fn boton(t: &Tema, id: impl Into<SharedString>, texto: impl Into<SharedString>) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let hover = t.panel2;
+    div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .px_3()
+        .h(px(34.))
+        .rounded_lg()
+        .border_1()
+        .border_color(t.borde)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .child(texto.into())
+}
+
+fn interruptor(t: &Tema, id: impl Into<SharedString>, encendido: bool) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    div()
+        .id(id)
+        .w(px(34.))
+        .h(px(20.))
+        .flex_shrink_0()
+        .rounded_full()
+        .p(px(2.))
+        .flex()
+        .cursor_pointer()
+        .bg(if encendido { t.acento } else { t.borde })
+        .when(encendido, |d| d.justify_end())
+        .child(div().w(px(16.)).h(px(16.)).rounded_full().bg(rgb(0xFFFFFF)))
+}
+
+fn punto(color: Rgba) -> Div {
+    div()
+        .w(px(7.))
+        .h(px(7.))
+        .flex_shrink_0()
+        .rounded_full()
+        .bg(color)
+}
+
+/// Columna del panel inferior con su encabezado en mayúsculas y acciones a la derecha.
+fn columna(t: &Tema, titulo: &'static str, acciones: Vec<AnyElement>) -> Div {
+    div().h_full().flex().flex_col().min_w(px(0.)).child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(40.))
+            .px_4()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.tenue)
+                    .child(titulo),
+            )
+            .child(div().flex().flex_row().gap_1().children(acciones)),
+    )
+}
+
+fn separador(t: &Tema) -> Div {
+    div().w(px(1.)).h_full().flex_shrink_0().bg(t.borde)
+}
+
+/// Insignia de plataforma: inicial en el color de cada servicio (sin logos de terceros).
+fn insignia(nombre: &str, url: &str) -> Div {
+    let n = format!("{} {}", nombre.to_lowercase(), url.to_lowercase());
+    let (color, letra) = if n.contains("youtube") {
+        (0xFF0033, "▶")
+    } else if n.contains("twitch") {
+        (0x9146FF, "T")
+    } else if n.contains("kick") || n.contains("live-video.net") {
+        (0x53FC18, "K")
+    } else if n.contains("tiktok") {
+        (0x25F4EE, "♪")
+    } else if n.contains("facebook") {
+        (0x1877F2, "f")
+    } else if n.contains("instagram") {
+        (0xE1306C, "◎")
+    } else {
+        (0x6B7280, "●")
+    };
+    div()
+        .w(px(26.))
+        .h(px(26.))
+        .flex_shrink_0()
+        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(rgb(0x1A1A1F))
+        .text_color(rgb(color))
+        .font_weight(FontWeight::BOLD)
+        .child(letra)
+}
+
+fn icono_fuente(f: &Fuente) -> &'static str {
+    match f {
+        Fuente::Pantalla { .. } => "🖥",
+        Fuente::Ventana { .. } => "▢",
+        Fuente::Camara { .. } => "◉",
+        Fuente::Imagen { .. } => "▣",
+        Fuente::Texto { .. } => "T",
+    }
+}
+
+fn db(v: f32) -> String {
+    if v <= 0.001 {
+        "-∞ dB".into()
+    } else {
+        format!("{:+.1} dB", 20.0 * v.log10())
+    }
 }
 
 impl Estudio {
-    // ---------- Barra superior ----------
+    // ---------- Barra de título ----------
 
-    fn barra_superior(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
-        let vivo = self.inicio_vivo.map(|i| ui::duracion(i.elapsed()));
-        let al_aire = self.alguno_en_vivo();
-        let rec = self.inicio_grabacion.map(|i| ui::duracion(i.elapsed()));
-        let (fps, ms, perdidos) = self
-            .motor
-            .as_ref()
-            .map(|m| {
-                (
-                    m.estado.fps_real.load(Ordering::Relaxed),
-                    m.estado.ms_frame.load(Ordering::Relaxed),
-                    m.estado.frames_perdidos.load(Ordering::Relaxed),
-                )
-            })
-            .unwrap_or((0, 0, 0));
+    fn barra_titulo(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+        let escena = self.proyecto.escena().nombre.clone();
+        let vertical = self.proyecto.ajustes.vertical_activo;
         let lista = match &self.estado_upd {
             EstadoUpd::Lista(v) => Some(v.clone()),
             _ => None,
+        };
+        let pestana = |id: &'static str, texto: &'static str, activo: bool| {
+            let hover = t.panel2;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_3()
+                .h(px(26.))
+                .rounded_md()
+                .text_xs()
+                .cursor_pointer()
+                .when(activo, |d| d.bg(t.panel2).text_color(t.texto))
+                .when(!activo, |d| {
+                    d.text_color(t.tenue).hover(move |s| s.bg(hover))
+                })
+                .child(texto)
         };
         div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_3()
-            .px_4()
-            .h(px(52.))
+            .h(px(46.))
+            .flex_shrink_0()
+            .pl(px(86.))
+            .pr_3()
+            .gap_2()
             .border_b_1()
             .border_color(t.borde)
-            .bg(t.panel)
+            .child(div().font_weight(FontWeight::BOLD).child("El poderoso OBS"))
+            .child(div().text_color(t.tenue).child("/"))
+            .child(div().text_color(t.tenue).truncate().child(escena))
+            .child(div().flex_1())
+            .when_some(lista, |d, v| {
+                d.child(
+                    div()
+                        .id("reiniciar")
+                        .px_3()
+                        .h(px(26.))
+                        .flex()
+                        .items_center()
+                        .rounded_md()
+                        .text_xs()
+                        .bg(t.acento)
+                        .text_color(t.sobre_acento)
+                        .cursor_pointer()
+                        .child(format!("Versión {v} lista — Reiniciar"))
+                        .on_click(cx.listener(|this, _, _, _| this.actualizador.reiniciar_y_aplicar())),
+                )
+            })
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(div().w(px(12.)).h(px(12.)).rounded_full().bg(t.acento))
-                    .child(
-                        div()
-                            .text_base()
-                            .font_weight(FontWeight::BOLD)
-                            .child("El poderoso OBS"),
-                    ),
+                    .p(px(2.))
+                    .gap(px(2.))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(t.borde)
+                    .child(pestana("t-h", "▭  Horizontal", true))
+                    .child(pestana("t-v", "▯  Vertical", vertical).on_click(cx.listener(|this, _, _, cx| {
+                        if this.inicio_vivo.is_some() || this.inicio_grabacion.is_some() {
+                            this.avisar("Detén la transmisión y la grabación para cambiar el lienzo vertical");
+                            cx.notify();
+                            return;
+                        }
+                        this.proyecto.ajustes.vertical_activo = !this.proyecto.ajustes.vertical_activo;
+                        this.cambio(cx);
+                    }))),
             )
             .child(
-                div()
-                    .text_xs()
-                    .text_color(t.tenue)
-                    .child(format!("v{}", self.actualizador.version_actual())),
-            )
-            .child(div().flex_1())
-            .when_some(vivo, |d, v| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(if al_aire { t.vivo } else { t.aviso })
-                        .text_color(gpui::rgb(0xFFFFFF))
-                        .font_weight(FontWeight::BOLD)
-                        .text_xs()
-                        .child(if al_aire {
-                            format!("EN VIVO  {v}")
-                        } else {
-                            "CONECTANDO…".to_string()
-                        }),
-                )
-            })
-            .when_some(rec, |d, v| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .font_weight(FontWeight::BOLD)
-                        .child(punto(t.vivo))
-                        .child(format!("REC  {v}")),
-                )
-            })
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(if perdidos > 0 && fps + 2 < self.proyecto.ajustes.fps {
-                        t.aviso
-                    } else {
-                        t.tenue
-                    })
-                    .child(format!("{fps} fps · {ms} ms")),
-            )
-            .when_some(lista, |d, v| {
-                d.child(
-                    boton(t, "reiniciar", format!("Versión {v} lista — Reiniciar"))
-                        .bg(t.acento)
-                        .text_color(t.sobre_acento)
-                        .border_color(t.acento)
-                        .on_click(
-                            cx.listener(|this, _, _, _| this.actualizador.reiniciar_y_aplicar()),
-                        ),
-                )
-            })
-            .child(
-                boton(
+                icono_boton(
                     t,
                     "tema",
                     match self.proyecto.ajustes.tema {
-                        obs_core::proyecto::Tema::Oscuro => "☾ Oscuro",
-                        obs_core::proyecto::Tema::Crema => "☀ Crema",
+                        TemaProyecto::Oscuro => "☾",
+                        TemaProyecto::Crema => "☀",
                     },
                 )
-                .text_xs()
+                .text_sm()
                 .on_click(cx.listener(|this, _, _, cx| this.alternar_tema(cx))),
             )
-            .child(
-                boton(t, "diag", "Copiar diagnóstico")
-                    .text_xs()
-                    .on_click(cx.listener(|this, _, _, cx| this.copiar_diagnostico(cx))),
-            )
     }
 
-    // ---------- Escenas y fuentes ----------
+    // ---------- Lienzos ----------
 
-    fn columna_izquierda(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
-        let activa = self.proyecto.escena_activa;
-        let escenas: Vec<AnyElement> =
-            self.proyecto
-                .escenas
-                .iter()
-                .enumerate()
-                .map(|(i, e)| {
-                    let sel = i == activa;
-                    let hover = t.panel2;
-                    div()
-                        .id(("escena", i))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .mx_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(sel, |d| d.bg(t.acento).text_color(t.sobre_acento))
-                        .when(!sel, |d| d.hover(move |s| s.bg(hover)))
-                        .child(div().flex_1().truncate().child(e.nombre.clone()))
-                        .when(sel, |d| {
-                            d.child(
-                                chico(t, format!("ren-esc-{i}"), "✎")
-                                    .text_color(t.sobre_acento)
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.pedir_renombrar_escena(i)
-                                    })),
-                            )
-                            .child(
-                                chico(t, format!("del-esc-{i}"), "✕")
-                                    .text_color(t.sobre_acento)
-                                    .on_click(cx.listener(move |this, _, _, _| {
-                                        this.pedir_borrar_escena(i)
-                                    })),
-                            )
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.proyecto.escena_activa != i {
-                                this.proyecto.escena_activa = i;
-                                this.seleccion = None;
-                                this.cambio(cx);
-                            }
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-
-        let capas: Vec<AnyElement> = self
-            .proyecto
-            .escena()
-            .capas
-            .iter()
-            .rev()
-            .map(|c| {
-                let id = c.id;
-                let sel = self.seleccion == Some(id);
-                let error = self
-                    .motor
-                    .as_ref()
-                    .and_then(|m| m.info_fuente(&c.fuente).error);
-                let es_texto = matches!(c.fuente, obs_core::proyecto::Fuente::Texto { .. });
-                let hover = t.panel2;
-                div()
-                    .id(("capa", id as usize))
-                    .flex()
-                    .flex_col()
-                    .mx_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .border_1()
-                    .border_color(if sel { t.acento } else { t.panel })
-                    .when(sel, |d| d.bg(t.panel2))
-                    .when(!sel, |d| d.hover(move |s| s.bg(hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.seleccion = Some(id);
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_2()
-                            .child(div().w(px(18.)).text_center().child(c.fuente.icono()))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .when(!c.visible, |d| d.text_color(t.tenue))
-                                    .child(c.nombre.clone()),
-                            )
-                            .child(
-                                chico(t, format!("vis-{id}"), if c.visible { "◉" } else { "○" })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(c) = this.proyecto.capa_mut(id) {
-                                            c.visible = !c.visible;
-                                        }
-                                        this.cambio(cx);
-                                    })),
-                            ),
-                    )
-                    .when(sel, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap_1()
-                                .pt_1()
-                                .child(chico(t, format!("up-{id}"), "↑").on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.proyecto.mover_capa(id, 1);
-                                        this.cambio(cx);
-                                    },
-                                )))
-                                .child(chico(t, format!("down-{id}"), "↓").on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.proyecto.mover_capa(id, -1);
-                                        this.cambio(cx);
-                                    },
-                                )))
-                                .child(chico(t, format!("ren-{id}"), "✎").on_click(
-                                    cx.listener(move |this, _, _, _| this.pedir_renombrar_capa(id)),
-                                ))
-                                .when(es_texto, |d| {
-                                    d.child(chico(t, format!("edit-{id}"), "Aa").on_click(
-                                        cx.listener(move |this, _, _, _| {
-                                            this.pedir_texto(Some(id))
-                                        }),
-                                    ))
-                                })
-                                .child(div().flex_1())
-                                .child(
-                                    chico(t, format!("del-{id}"), "✕")
-                                        .text_color(t.vivo)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.proyecto.quitar_capa(id);
-                                            this.seleccion = None;
-                                            this.cambio(cx);
-                                        })),
-                                ),
-                        )
-                    })
-                    .when_some(error, |d, e| {
-                        d.child(div().text_xs().text_color(t.vivo).child(format!("⚠ {e}")))
-                    })
-                    .into_any_element()
-            })
-            .collect();
-
-        let agregar =
-            |id: &'static str, texto: &'static str| boton(t, id, texto).text_xs().flex_1();
-
-        div()
-            .w(px(250.))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                panel(t)
-                    .max_h(px(220.))
-                    .child(
-                        titulo(t, "ESCENAS").child(chico(t, "add-esc", "+").on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.proyecto.agregar_escena();
-                                this.seleccion = None;
-                                this.cambio(cx);
-                            },
-                        ))),
-                    )
-                    .child(
-                        div()
-                            .id("lista-escenas")
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .pb_2()
-                            .overflow_y_scroll()
-                            .children(escenas),
-                    ),
-            )
-            .child(
-                panel(t)
-                    .flex_1()
-                    .min_h(px(0.))
-                    .child(titulo(t, "FUENTES"))
-                    .child(
-                        div()
-                            .id("lista-capas")
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .overflow_y_scroll()
-                            .when(capas.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .px_3()
-                                        .py_2()
-                                        .text_xs()
-                                        .text_color(t.tenue)
-                                        .child("Agrega una pantalla, cámara, imagen o texto."),
-                                )
-                            })
-                            .children(capas),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .p_2()
-                            .border_t_1()
-                            .border_color(t.borde)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap_1()
-                                    .child(agregar("a-pant", "🖥 Pantalla").on_click(
-                                        cx.listener(|this, _, _, _| this.pedir_pantalla()),
-                                    ))
-                                    .child(agregar("a-vent", "🪟 Ventana").on_click(
-                                        cx.listener(|this, _, _, _| this.pedir_ventana()),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .gap_1()
-                                    .child(
-                                        agregar("a-cam", "📷 Cámara").on_click(
-                                            cx.listener(|this, _, _, _| this.pedir_camara()),
-                                        ),
-                                    )
-                                    .child(agregar("a-img", "🖼 Imagen").on_click(
-                                        cx.listener(|this, _, _, cx| this.pedir_imagen(cx)),
-                                    ))
-                                    .child(agregar("a-txt", "T Texto").on_click(
-                                        cx.listener(|this, _, _, _| this.pedir_texto(None)),
-                                    )),
-                            ),
-                    ),
-            )
-    }
-
-    // ---------- Previews ----------
-
-    fn centro(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+    fn zona_lienzos(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
         let vertical = self.proyecto.ajustes.vertical_activo;
         let sin_permiso = self.permiso_pantalla != platform_macos::permisos::Permiso::Concedido;
         div()
             .flex_1()
-            .min_w(px(0.))
+            .min_h(px(0.))
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
+            .px_6()
+            .pt_4()
+            .pb_3()
             .when(sin_permiso, |d| {
                 d.child(
                     div()
@@ -533,7 +323,11 @@ impl Estudio {
                         .rounded_lg()
                         .border_1()
                         .border_color(t.aviso)
-                        .child(div().flex_1().child("Falta el permiso de grabación de pantalla (también hace falta para el audio del sistema)."))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child("Falta el permiso de grabación de pantalla (también hace falta para el audio del sistema)."),
+                        )
                         .child(
                             boton(t, "permiso", "Dar permiso")
                                 .bg(t.acento)
@@ -543,7 +337,15 @@ impl Estudio {
                 )
             })
             .when_some(self.error_motor.clone(), |d, e| {
-                d.child(div().px_3().py_2().rounded_lg().border_1().border_color(t.vivo).child(format!("El motor de video no arrancó: {e}")))
+                d.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(t.vivo)
+                        .child(format!("El motor de video no arrancó: {e}")),
+                )
             })
             .child(
                 div()
@@ -551,65 +353,72 @@ impl Estudio {
                     .min_h(px(0.))
                     .flex()
                     .flex_row()
-                    .gap_3()
-                    .child(self.preview(Lienzo::Horizontal, t, cx).flex_1())
-                    .when(vertical, |d| d.child(self.preview(Lienzo::Vertical, t, cx).w(px(250.)))),
+                    .justify_center()
+                    .gap_4()
+                    .child(self.lienzo(Lienzo::Horizontal, t, cx).flex_grow())
+                    .when(vertical, |d| d.child(self.lienzo(Lienzo::Vertical, t, cx).w(relative(0.24)))),
             )
-            .child(self.barra_colocar(t, cx))
+            .when(self.seleccion.is_some(), |d| d.child(self.barra_colocar(t, cx)))
     }
 
-    fn preview(&self, lienzo: Lienzo, t: &Tema, cx: &mut Context<Self>) -> Div {
+    fn lienzo(&self, lienzo: Lienzo, t: &Tema, cx: &mut Context<Self>) -> Div {
         let clave: &'static str = match lienzo {
             Lienzo::Horizontal => "preview_h",
             Lienzo::Vertical => "preview_v",
         };
-        let ranura = self.motor.as_ref().map(|m| match lienzo {
-            Lienzo::Horizontal => m.preview_h.clone(),
-            Lienzo::Vertical => m.preview_v.clone(),
-        });
-        let frame = ranura.and_then(|r| r.tomar());
+        let frame = self
+            .motor
+            .as_ref()
+            .map(|m| match lienzo {
+                Lienzo::Horizontal => m.preview_h.clone(),
+                Lienzo::Vertical => m.preview_v.clone(),
+            })
+            .and_then(|r| r.tomar());
         let medidas = self.medidas.clone();
 
-        // Marco de la capa seleccionada (en coordenadas del contenedor, medidas del frame anterior).
-        let marco = (|| {
-            let sel = self.seleccion?;
+        // Área real del video (encajado) y marco de la capa seleccionada, relativos al contenedor.
+        let geometria = (|| {
             let b = *self.medidas.borrow().get(clave)?;
             let area = self.area_video(lienzo)?;
-            let r = self.rect_visible(sel, lienzo)?;
+            let ox = f32::from(area.origin.x) - f32::from(b.origin.x);
+            let oy = f32::from(area.origin.y) - f32::from(b.origin.y);
             let (aw, ah) = (f32::from(area.size.width), f32::from(area.size.height));
-            let x = f32::from(area.origin.x) - f32::from(b.origin.x) + r.x * aw;
-            let y = f32::from(area.origin.y) - f32::from(b.origin.y) + r.y * ah;
-            Some((x, y, r.w * aw, r.h * ah))
+            let marco = self
+                .seleccion
+                .and_then(|s| self.rect_visible(s, lienzo))
+                .map(|r| (ox + r.x * aw, oy + r.y * ah, r.w * aw, r.h * ah));
+            Some(((ox, oy, aw, ah), marco))
         })();
-
+        let area = geometria.map(|g| g.0);
+        let marco = geometria.and_then(|g| g.1);
+        let en_vivo = self.alguno_en_vivo();
         let arrastrando = self.arrastre.is_some();
+        let (titulo, medida) = {
+            let a = &self.proyecto.ajustes;
+            match lienzo {
+                Lienzo::Horizontal => ("Horizontal", format!("{}×{}", a.ancho, a.alto)),
+                Lienzo::Vertical => {
+                    let (w, h) = platform_macos::motor::vertical(a);
+                    ("Vertical", format!("{w}×{h}"))
+                }
+            }
+        };
+
         div()
-            .relative()
             .min_w(px(0.))
+            .h_full()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_2()
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .justify_between()
-                    .text_xs()
-                    .text_color(t.tenue)
-                    .child(match lienzo {
-                        Lienzo::Horizontal => "HORIZONTAL 16:9",
-                        Lienzo::Vertical => "VERTICAL 9:16",
-                    })
-                    .child({
-                        let a = &self.proyecto.ajustes;
-                        match lienzo {
-                            Lienzo::Horizontal => format!("{}×{}", a.ancho, a.alto),
-                            Lienzo::Vertical => {
-                                let (w, h) = platform_macos::motor::vertical(a);
-                                format!("{w}×{h}")
-                            }
-                        }
-                    }),
+                    .items_center()
+                    .gap_2()
+                    .child(punto(if en_vivo { t.vivo } else { t.acento }))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(titulo))
+                    .child(div().text_xs().text_color(t.tenue).child(medida)),
             )
             .child(
                 div()
@@ -617,11 +426,6 @@ impl Estudio {
                     .relative()
                     .flex_1()
                     .min_h(px(0.))
-                    .rounded_lg()
-                    .overflow_hidden()
-                    .bg(t.lienzo)
-                    .border_1()
-                    .border_color(t.borde)
                     .when(arrastrando, |d| d.cursor(CursorStyle::ClosedHand))
                     .child(
                         canvas(
@@ -633,6 +437,20 @@ impl Estudio {
                         .absolute()
                         .size_full(),
                     )
+                    // Fondo solo detrás del video (no en las franjas sobrantes).
+                    .when_some(area, |d, (x, y, w, h)| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(x))
+                                .top(px(y))
+                                .w(px(w))
+                                .h(px(h))
+                                .bg(t.lienzo)
+                                .border_1()
+                                .border_color(t.borde),
+                        )
+                    })
                     .map(|d| match frame {
                         Some(pb) => d.child(gpui::surface(cv(&pb)).absolute().size_full()),
                         None => d.child(
@@ -663,8 +481,10 @@ impl Estudio {
                                         .bottom(px(-6.))
                                         .w(px(12.))
                                         .h(px(12.))
-                                        .rounded_sm()
+                                        .rounded_full()
                                         .bg(t.acento)
+                                        .border_2()
+                                        .border_color(rgb(0xFFFFFF))
                                         .cursor(CursorStyle::ResizeUpLeftDownRight),
                                 ),
                         )
@@ -694,23 +514,38 @@ impl Estudio {
     }
 
     fn barra_colocar(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
-        let hay = self.seleccion.is_some();
         let vertical = self.proyecto.ajustes.vertical_activo;
         let fila = |lienzo: Lienzo, nombre: &'static str, cx: &mut Context<Self>| {
-            let ops: &[&'static str] = match lienzo {
-                Lienzo::Horizontal => &["llenar", "centro", "↖", "↗", "↙", "↘"],
-                Lienzo::Vertical => &["llenar", "arriba", "abajo", "centro", "↖", "↘"],
+            let ops: &[(&'static str, &'static str)] = match lienzo {
+                Lienzo::Horizontal => &[
+                    ("llenar", "Llenar"),
+                    ("centro", "Centro"),
+                    ("↖", "↖"),
+                    ("↗", "↗"),
+                    ("↙", "↙"),
+                    ("↘", "↘"),
+                ],
+                Lienzo::Vertical => &[
+                    ("llenar", "Llenar"),
+                    ("arriba", "Arriba"),
+                    ("abajo", "Abajo"),
+                    ("centro", "Centro"),
+                    ("↖", "↖"),
+                    ("↘", "↘"),
+                ],
             };
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .child(div().text_xs().text_color(t.tenue).w(px(70.)).child(nombre))
-                .children(ops.iter().map(|op| {
+                .child(div().text_xs().text_color(t.tenue).pr_1().child(nombre))
+                .children(ops.iter().map(|(op, texto)| {
                     let op: &'static str = op;
-                    boton(t, format!("pos-{nombre}-{op}"), op)
-                        .text_xs()
+                    icono_boton(t, format!("pos-{nombre}-{op}"), *texto)
+                        .border_1()
+                        .border_color(t.borde)
+                        .px_2()
                         .on_click(cx.listener(move |this, _, _, cx| this.colocar(lienzo, op, cx)))
                 }))
         };
@@ -718,55 +553,287 @@ impl Estudio {
             .flex()
             .flex_row()
             .flex_wrap()
+            .justify_center()
             .items_center()
-            .gap_4()
-            .px_3()
-            .py_2()
-            .rounded_lg()
-            .bg(t.panel)
-            .border_1()
-            .border_color(t.borde)
-            .when(!hay, |d| {
-                d.text_xs()
+            .gap_6()
+            .child(fila(Lienzo::Horizontal, "Horizontal", cx))
+            .when(vertical, |d| {
+                d.child(fila(Lienzo::Vertical, "Vertical", cx))
+            })
+            .child(
+                div()
+                    .text_xs()
                     .text_color(t.tenue)
-                    .child("Toca una fuente en la vista previa para moverla; arrastra la esquina para cambiar su tamaño.")
-            })
-            .when(hay, |d| {
-                d.child(fila(Lienzo::Horizontal, "16:9", cx)).when(vertical, |d| d.child(fila(Lienzo::Vertical, "9:16", cx)))
-            })
+                    .child("Arrastra para mover · esquina para cambiar el tamaño"),
+            )
     }
 
-    // ---------- Audio, destinos y salida ----------
+    // ---------- Panel inferior ----------
 
-    fn columna_derecha(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+    fn dock(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .w(px(300.))
+            .h(px(ALTO_DOCK))
+            .flex_shrink_0()
             .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.panel_audio(t, cx))
-            .child(self.panel_destinos(t, cx))
-            .child(self.panel_salida(t, cx))
+            .flex_row()
+            .border_t_1()
+            .border_color(t.borde)
+            .bg(t.panel)
+            .child(self.col_escenas(t, cx).w(px(220.)).flex_shrink_0())
+            .child(separador(t))
+            .child(self.col_fuentes(t, cx).flex_1())
+            .child(separador(t))
+            .child(self.col_mezclador(t, cx).flex_1())
+            .child(separador(t))
+            .child(self.col_destinos(t, cx).flex_1())
+            .child(separador(t))
+            .child(self.col_controles(t, cx).w(px(290.)).flex_shrink_0())
+    }
+
+    fn col_escenas(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
+        let activa = self.proyecto.escena_activa;
+        let acciones = vec![
+            icono_boton(t, "add-esc", "+")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.proyecto.agregar_escena();
+                    this.seleccion = None;
+                    this.cambio(cx);
+                }))
+                .into_any_element(),
+            icono_boton(t, "ren-esc", "✎")
+                .on_click(cx.listener(move |this, _, _, _| this.pedir_renombrar_escena(activa)))
+                .into_any_element(),
+            icono_boton(t, "del-esc", "⌫")
+                .on_click(cx.listener(move |this, _, _, _| this.pedir_borrar_escena(activa)))
+                .into_any_element(),
+        ];
+        let filas: Vec<AnyElement> = self
+            .proyecto
+            .escenas
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let sel = i == activa;
+                let hover = t.panel2;
+                div()
+                    .id(("escena", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .mx_2()
+                    .px_3()
+                    .h(px(34.))
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .when(sel, |d| d.bg(t.panel2))
+                    .when(!sel, |d| d.text_color(t.tenue).hover(move |s| s.bg(hover)))
+                    .child(punto(if sel { t.acento } else { t.borde }))
+                    .child(div().flex_1().truncate().child(e.nombre.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.proyecto.escena_activa != i {
+                            this.proyecto.escena_activa = i;
+                            this.seleccion = None;
+                            this.cambio(cx);
+                        }
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        columna(t, "ESCENAS", acciones).child(
+            div()
+                .id("lista-escenas")
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .pb_2()
+                .overflow_y_scroll()
+                .children(filas),
+        )
+    }
+
+    fn col_fuentes(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
+        let sel = self.seleccion;
+        let es_texto = sel
+            .and_then(|id| self.proyecto.escena().capas.iter().find(|c| c.id == id))
+            .map(|c| matches!(c.fuente, Fuente::Texto { .. }))
+            .unwrap_or(false);
+        let mut acciones = vec![
+            icono_boton(t, "a-pant", "🖥 +")
+                .on_click(cx.listener(|this, _, _, _| this.pedir_pantalla()))
+                .into_any_element(),
+            icono_boton(t, "a-vent", "▢ +")
+                .on_click(cx.listener(|this, _, _, _| this.pedir_ventana()))
+                .into_any_element(),
+            icono_boton(t, "a-cam", "◉ +")
+                .on_click(cx.listener(|this, _, _, _| this.pedir_camara()))
+                .into_any_element(),
+            icono_boton(t, "a-img", "▣ +")
+                .on_click(cx.listener(|this, _, _, cx| this.pedir_imagen(cx)))
+                .into_any_element(),
+            icono_boton(t, "a-txt", "T +")
+                .on_click(cx.listener(|this, _, _, _| this.pedir_texto(None)))
+                .into_any_element(),
+        ];
+        if let Some(id) = sel {
+            acciones.push(separador(t).h(px(14.)).mx_1().into_any_element());
+            acciones.push(
+                icono_boton(t, "up", "↑")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.proyecto.mover_capa(id, 1);
+                        this.cambio(cx);
+                    }))
+                    .into_any_element(),
+            );
+            acciones.push(
+                icono_boton(t, "down", "↓")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.proyecto.mover_capa(id, -1);
+                        this.cambio(cx);
+                    }))
+                    .into_any_element(),
+            );
+            acciones.push(
+                icono_boton(t, "ren", "✎")
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        if es_texto {
+                            this.pedir_texto(Some(id))
+                        } else {
+                            this.pedir_renombrar_capa(id)
+                        }
+                    }))
+                    .into_any_element(),
+            );
+            acciones.push(
+                icono_boton(t, "del", "⌫")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.proyecto.quitar_capa(id);
+                        this.seleccion = None;
+                        this.cambio(cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let filas: Vec<AnyElement> = self
+            .proyecto
+            .escena()
+            .capas
+            .iter()
+            .rev()
+            .map(|c| {
+                let id = c.id;
+                let es_sel = sel == Some(id);
+                let error = self
+                    .motor
+                    .as_ref()
+                    .and_then(|m| m.info_fuente(&c.fuente).error);
+                let hover = t.panel2;
+                div()
+                    .id(("capa", id as usize))
+                    .flex()
+                    .flex_col()
+                    .mx_2()
+                    .px_3()
+                    .py(px(7.))
+                    .rounded_lg()
+                    .cursor_pointer()
+                    .when(es_sel, |d| d.bg(t.panel2))
+                    .when(!es_sel, |d| d.hover(move |s| s.bg(hover)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.seleccion = Some(id);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .text_center()
+                                    .text_color(t.tenue)
+                                    .child(icono_fuente(&c.fuente)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .when(!c.visible, |d| d.text_color(t.tenue))
+                                    .child(c.nombre.clone()),
+                            )
+                            .child(
+                                icono_boton(
+                                    t,
+                                    format!("vis-{id}"),
+                                    if c.visible { "👁" } else { "–" },
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Some(c) = this.proyecto.capa_mut(id) {
+                                            c.visible = !c.visible;
+                                        }
+                                        this.cambio(cx);
+                                    },
+                                )),
+                            ),
+                    )
+                    .when_some(error, |d, e| {
+                        d.child(
+                            div()
+                                .pl(px(28.))
+                                .text_xs()
+                                .text_color(t.vivo)
+                                .child(format!("⚠ {e}")),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+        let vacio = filas.is_empty();
+        columna(t, "FUENTES", acciones).child(
+            div()
+                .id("lista-capas")
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .pb_2()
+                .overflow_y_scroll()
+                .when(vacio, |d| {
+                    d.child(
+                        div()
+                            .px_4()
+                            .text_xs()
+                            .text_color(t.tenue)
+                            .child("Agrega una pantalla 🖥, ventana ▢, cámara ◉, imagen ▣ o texto T con los botones de arriba."),
+                    )
+                })
+                .children(filas),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn medidor(
+    fn canal(
         &self,
         t: &Tema,
         cual: &'static str,
         nombre: String,
+        detalle: Option<String>,
         pico: f32,
         vol: f32,
         mudo: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let medidas = self.medidas.clone();
-        let db = obs_core::audio::a_db(pico);
-        // -60 dB → 0, 0 dB → 1
-        let nivel = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-        let color = if db > -3.0 {
+        let nivel_db = obs_core::audio::a_db(pico);
+        let nivel = ((nivel_db + 60.0) / 60.0).clamp(0.0, 1.0);
+        let color = if nivel_db > -3.0 {
             t.vivo
-        } else if db > -12.0 {
+        } else if nivel_db > -12.0 {
             t.aviso
         } else {
             t.ok
@@ -774,212 +841,271 @@ impl Estudio {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .px_3()
-            .py_2()
+            .gap(px(6.))
+            .px_4()
+            .pb_3()
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w(px(0.)).truncate().child(nombre))
                     .child(
                         div()
-                            .text_xs()
-                            .text_color(t.tenue)
-                            .child(format!("{:.0}%", vol * 100.0)),
+                            .flex_1()
+                            .min_w(px(0.))
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(nombre),
                     )
-                    .child(
-                        chico(t, format!("mute-{cual}"), if mudo { "🔇" } else { "🔊" }).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                if cual == "vol_mic" {
-                                    this.alternar_mic(cx)
-                                } else {
-                                    this.alternar_sistema(cx)
-                                }
-                            }),
-                        ),
-                    ),
+                    .child(div().text_xs().text_color(t.tenue).child(if mudo {
+                        "silenciado".into()
+                    } else {
+                        db(vol)
+                    })),
             )
+            .when_some(detalle, |d, x| {
+                d.child(div().text_xs().text_color(t.tenue).truncate().child(x))
+            })
             .child(
                 div()
-                    .h(px(6.))
+                    .h(px(4.))
                     .rounded_full()
                     .bg(t.panel2)
                     .overflow_hidden()
                     .child(
                         div()
                             .h_full()
-                            .w(gpui::relative(if mudo { 0.0 } else { nivel }))
+                            .w(relative(if mudo { 0.0 } else { nivel }))
                             .bg(color),
                     ),
             )
             .child(
                 div()
-                    .id(cual)
-                    .relative()
-                    .h(px(14.))
-                    .cursor_pointer()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
                     .child(
-                        canvas(
-                            move |b, _, _| {
-                                medidas.borrow_mut().insert(cual, b);
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .size_full(),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(6.))
-                            .left_0()
-                            .right_0()
-                            .h(px(2.))
-                            .rounded_full()
-                            .bg(t.borde),
+                        icono_boton(t, format!("mute-{cual}"), if mudo { "🔇" } else { "🔊" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if cual == "vol_mic" {
+                                    this.alternar_mic(cx)
+                                } else {
+                                    this.alternar_sistema(cx)
+                                }
+                            })),
                     )
                     .child(
                         div()
-                            .absolute()
-                            .top(px(1.))
-                            .left(gpui::relative((vol / 1.5).clamp(0.0, 1.0)))
-                            .ml(px(-6.))
-                            .w(px(12.))
-                            .h(px(12.))
-                            .rounded_full()
-                            .bg(if mudo { t.tenue } else { t.acento }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            this.volumen_desde(cual, ev.position, cx)
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
-                        if ev.pressed_button == Some(MouseButton::Left) && this.arrastre.is_none() {
-                            this.volumen_desde(cual, ev.position, cx)
-                        }
-                    })),
+                            .id(cual)
+                            .relative()
+                            .flex_1()
+                            .h(px(16.))
+                            .cursor_pointer()
+                            .child(
+                                canvas(
+                                    move |b, _, _| {
+                                        medidas.borrow_mut().insert(cual, b);
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .size_full(),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(6.))
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .bg(t.borde),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(6.))
+                                    .left_0()
+                                    .h(px(4.))
+                                    .rounded_full()
+                                    .w(relative((vol / 1.5).clamp(0.0, 1.0)))
+                                    .bg(if mudo { t.tenue } else { t.acento }),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(1.))
+                                    .left(relative((vol / 1.5).clamp(0.0, 1.0)))
+                                    .ml(px(-7.))
+                                    .w(px(14.))
+                                    .h(px(14.))
+                                    .rounded_full()
+                                    .bg(rgb(0xFFFFFF))
+                                    .border_2()
+                                    .border_color(if mudo { t.tenue } else { t.acento }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    this.volumen_desde(cual, ev.position, cx)
+                                }),
+                            )
+                            .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                                if ev.pressed_button == Some(MouseButton::Left)
+                                    && this.arrastre.is_none()
+                                {
+                                    this.volumen_desde(cual, ev.position, cx)
+                                }
+                            })),
+                    ),
             )
     }
 
-    fn panel_audio(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+    fn col_mezclador(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
         let a = &self.proyecto.ajustes;
-        let (pm, ps, nombre_mic, err_mic, err_sis) = match &self.motor {
+        let (pm, ps, pt, nombre_mic, err_mic, err_sis) = match &self.motor {
             Some(m) => (
                 m.audio.control.pico_mic.leer(),
                 m.audio.control.pico_sistema.leer(),
-                m.nombre_microfono().unwrap_or_else(|| "Micrófono".into()),
+                m.audio.control.pico_master.leer(),
+                m.nombre_microfono(),
                 m.error_mic.lock().ok().and_then(|e| e.clone()),
                 m.error_sistema.lock().ok().and_then(|e| e.clone()),
             ),
-            None => (0.0, 0.0, "Micrófono".into(), None, None),
+            None => (0.0, 0.0, 0.0, None, None, None),
         };
-        panel(t)
-            .child(
-                titulo(t, "AUDIO").child(
-                    boton(t, "elegir-mic", "Cambiar mic")
-                        .text_xs()
-                        .on_click(cx.listener(|this, _, _, _| this.pedir_microfono())),
+        let nivel_master = ((obs_core::audio::a_db(pt) + 60.0) / 60.0).clamp(0.0, 1.0);
+        let acciones = vec![icono_boton(t, "elegir-mic", "🎙 ⌄")
+            .on_click(cx.listener(|this, _, _, _| this.pedir_microfono()))
+            .into_any_element()];
+        columna(t, "MEZCLADOR DE AUDIO", acciones).child(
+            div()
+                .id("mezclador")
+                .flex_1()
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .child(self.canal(
+                    t,
+                    "vol_mic",
+                    "Micrófono".into(),
+                    Some(err_mic.unwrap_or_else(|| {
+                        format!("🎙 {}", nombre_mic.unwrap_or_else(|| "Sin micrófono".into()))
+                    })),
+                    pm,
+                    a.vol_mic,
+                    a.mic_silenciado,
+                    cx,
+                ))
+                .child(self.canal(
+                    t,
+                    "vol_sistema",
+                    "Audio del sistema".into(),
+                    Some(
+                        err_sis.unwrap_or_else(|| {
+                            "Todo lo que suena en el Mac (menos esta app)".into()
+                        }),
+                    ),
+                    ps,
+                    a.vol_sistema,
+                    a.sistema_silenciado,
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .px_4()
+                        .pb_3()
+                        .child(div().text_xs().text_color(t.tenue).child("Salida (master)"))
+                        .child(
+                            div()
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(t.panel2)
+                                .overflow_hidden()
+                                .child(div().h_full().w(relative(nivel_master)).bg(t.ok)),
+                        ),
                 ),
-            )
-            .child(self.medidor(
-                t,
-                "vol_mic",
-                format!("🎙 {nombre_mic}"),
-                pm,
-                a.vol_mic,
-                a.mic_silenciado,
-                cx,
-            ))
-            .when_some(err_mic, |d, e| {
-                d.child(div().px_3().text_xs().text_color(t.vivo).child(e))
-            })
-            .child(self.medidor(
-                t,
-                "vol_sistema",
-                "💻 Audio del sistema".into(),
-                ps,
-                a.vol_sistema,
-                a.sistema_silenciado,
-                cx,
-            ))
-            .when_some(err_sis, |d, e| {
-                d.child(div().px_3().pb_2().text_xs().text_color(t.vivo).child(e))
-            })
+        )
     }
 
-    fn panel_destinos(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+    fn col_destinos(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
+        let acciones = vec![icono_boton(t, "add-dest", "+")
+            .on_click(cx.listener(|this, _, _, _| this.pedir_destino_nuevo()))
+            .into_any_element()];
         let filas: Vec<AnyElement> =
             self.proyecto
                 .destinos
                 .iter()
                 .map(|d| {
                     let id = d.id;
-                    let estado = self.estado_destino(id);
-                    let (color, texto) = match &estado {
+                    let (color, texto) = match self.estado_destino(id) {
                         Some((EstadoDestino::EnVivo, b, _)) => {
-                            (t.ok, format!("En vivo · {:.1} MB", *b as f64 / 1e6))
+                            (t.ok, format!("En vivo · {:.1} MB", b as f64 / 1e6))
                         }
                         Some((EstadoDestino::Conectando, _, _)) => (t.aviso, "Conectando…".into()),
                         Some((EstadoDestino::Reconectando, _, e)) => {
                             (t.aviso, format!("Reconectando… {e}"))
                         }
                         Some((EstadoDestino::Error, _, e)) => (t.vivo, format!("Error: {e}")),
-                        Some((EstadoDestino::Detenido, _, _)) | None => (
-                            t.tenue,
+                        Some((EstadoDestino::Detenido, _, _)) | None => {
                             if d.activo {
-                                d.lienzo.texto().to_string()
+                                (t.tenue, "Listo".into())
                             } else {
-                                "Desactivado".into()
-                            },
-                        ),
+                                (t.tenue, "Desactivado".into())
+                            }
+                        }
                     };
                     let activo = d.activo;
+                    let hover = t.panel2;
                     div()
+                        .id(("dest", id as usize))
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap_2()
+                        .gap_3()
                         .mx_2()
                         .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .child(
-                            div()
-                                .id(("act-dest", id as usize))
-                                .w(px(16.))
-                                .h(px(16.))
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(t.borde)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_xs()
-                                .cursor_pointer()
-                                .when(activo, |d| {
-                                    d.bg(t.acento).text_color(t.sobre_acento).child("✓")
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(d) =
-                                        this.proyecto.destinos.iter_mut().find(|d| d.id == id)
-                                    {
-                                        d.activo = !d.activo;
-                                    }
-                                    this.cambio(cx);
-                                })),
-                        )
+                        .py(px(6.))
+                        .rounded_lg()
+                        .hover(move |s| s.bg(hover))
+                        .when(!activo, |d| d.opacity(0.55))
+                        .child(insignia(&d.nombre, &d.url))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w(px(0.))
                                 .flex()
                                 .flex_col()
-                                .child(div().truncate().child(d.nombre.clone()))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(d.nombre.clone()),
+                                        )
+                                        .when(d.lienzo == Lienzo::Vertical, |x| {
+                                            x.child(
+                                                div()
+                                                    .px_1()
+                                                    .rounded_sm()
+                                                    .text_xs()
+                                                    .text_color(t.acento)
+                                                    .border_1()
+                                                    .border_color(t.acento)
+                                                    .child("Vertical"),
+                                            )
+                                        }),
+                                )
                                 .child(
                                     div()
                                         .flex()
@@ -987,167 +1113,270 @@ impl Estudio {
                                         .items_center()
                                         .gap_1()
                                         .text_xs()
-                                        .text_color(t.tenue)
-                                        .child(punto(color))
+                                        .text_color(color)
                                         .child(div().truncate().child(texto)),
                                 ),
                         )
-                        .child(chico(t, format!("ed-dest-{id}"), "✎").on_click(
+                        .child(icono_boton(t, format!("ed-dest-{id}"), "✎").on_click(
                             cx.listener(move |this, _, _, _| this.pedir_editar_destino(id)),
                         ))
-                        .child(chico(t, format!("bo-dest-{id}"), "✕").on_click(
+                        .child(icono_boton(t, format!("bo-dest-{id}"), "⌫").on_click(
                             cx.listener(move |this, _, _, _| this.pedir_borrar_destino(id)),
+                        ))
+                        .child(interruptor(t, format!("act-dest-{id}"), activo).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(d) =
+                                    this.proyecto.destinos.iter_mut().find(|d| d.id == id)
+                                {
+                                    d.activo = !d.activo;
+                                }
+                                this.cambio(cx);
+                            }),
                         ))
                         .into_any_element()
                 })
                 .collect();
-        panel(t)
-            .flex_1()
-            .min_h(px(0.))
-            .child(
-                titulo(t, "DESTINOS").child(
-                    chico(t, "add-dest", "+")
-                        .on_click(cx.listener(|this, _, _, _| this.pedir_destino_nuevo())),
-                ),
-            )
-            .child(
-                div()
-                    .id("lista-destinos")
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .pb_2()
-                    .overflow_y_scroll()
-                    .when(filas.is_empty(), |d| {
-                        d.child(div().px_3().text_xs().text_color(t.tenue).child(
-                            "Agrega Twitch, YouTube, Kick… Puedes transmitir a varios a la vez.",
-                        ))
-                    })
-                    .children(filas),
-            )
+        let vacio = filas.is_empty();
+        columna(t, "DESTINOS", acciones).child(
+            div()
+                .id("lista-destinos")
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .pb_2()
+                .overflow_y_scroll()
+                .when(vacio, |d| {
+                    d.child(
+                        div()
+                            .px_4()
+                            .text_xs()
+                            .text_color(t.tenue)
+                            .child("Agrega YouTube, Twitch, Kick, TikTok… con +. Se transmite a todos a la vez."),
+                    )
+                })
+                .children(filas),
+        )
     }
 
-    fn panel_salida(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+    fn col_controles(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
         let transmitiendo = self.inicio_vivo.is_some();
         let grabando = self.inicio_grabacion.is_some();
         let a = &self.proyecto.ajustes;
         let ocupado = transmitiendo || grabando;
-        panel(t)
-            .child(titulo(t, "SALIDA"))
+        let activos = self.proyecto.destinos.iter().filter(|d| d.activo).count();
+        let resumen = match (transmitiendo, activos) {
+            (true, _) => self
+                .inicio_vivo
+                .map(|i| format!("En vivo · {}", ui::duracion(i.elapsed())))
+                .unwrap_or_default(),
+            (false, 0) => "Agrega un destino para transmitir".into(),
+            (false, 1) => "Transmitirás a 1 destino".into(),
+            (false, n) => format!("Transmitirás a {n} destinos a la vez"),
+        };
+        columna(t, "CONTROLES", vec![]).child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_4()
+                .pb_3()
+                .child(
+                    div()
+                        .id("transmitir")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .h(px(42.))
+                        .rounded_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_pointer()
+                        .map(|d| {
+                            if transmitiendo {
+                                d.bg(t.vivo)
+                                    .text_color(rgb(0xFFFFFF))
+                                    .child("■  Detener transmisión")
+                            } else {
+                                d.bg(t.acento)
+                                    .text_color(t.sobre_acento)
+                                    .child("((•))  Transmitir")
+                            }
+                        })
+                        .hover(|s| s.opacity(0.9))
+                        .on_click(cx.listener(|this, _, _, cx| this.alternar_transmision(cx))),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.tenue)
+                        .text_center()
+                        .child(resumen),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(
+                            boton(
+                                t,
+                                "grabar",
+                                match self.inicio_grabacion {
+                                    Some(i) => {
+                                        format!("■  Detener · {}", ui::duracion(i.elapsed()))
+                                    }
+                                    None => "◉  Grabar".into(),
+                                },
+                            )
+                            .flex_1()
+                            .when(grabando, |d| d.border_color(t.vivo).text_color(t.vivo))
+                            .on_click(cx.listener(|this, _, _, cx| this.alternar_grabacion(cx))),
+                        )
+                        .child(boton(t, "carpeta", "📁").w(px(40.)).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                let c = crate::almacen::carpeta_grabaciones(&this.proyecto);
+                                let _ = std::fs::create_dir_all(&c);
+                                match &this.ultima_grabacion {
+                                    Some(r) => cx.reveal_path(r),
+                                    None => cx.open_url(&format!("file://{}", c.display())),
+                                }
+                            },
+                        ))),
+                )
+                .child(div().flex_1())
+                .child(
+                    boton(
+                        t,
+                        "calidad",
+                        format!("{}p{} · {} kbps", a.alto, a.fps, a.bitrate_kbps),
+                    )
+                    .text_xs()
+                    .when(ocupado, |d| d.opacity(0.5))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if ocupado {
+                            this.avisar(
+                                "Detén la transmisión y la grabación para cambiar la calidad",
+                            );
+                            cx.notify();
+                            return;
+                        }
+                        let a = &mut this.proyecto.ajustes;
+                        // Ciclo de calidades pensadas para el i7 + Radeon 5300M.
+                        let (w, h, fps, kbps) = match (a.alto, a.fps) {
+                            (1080, 30) => (1920, 1080, 60, 9000),
+                            (1080, 60) => (1280, 720, 30, 4500),
+                            (720, 30) => (1280, 720, 60, 6000),
+                            _ => (1920, 1080, 30, 6000),
+                        };
+                        a.ancho = w;
+                        a.alto = h;
+                        a.fps = fps;
+                        a.bitrate_kbps = kbps;
+                        a.bitrate_vertical_kbps = kbps * 3 / 4;
+                        this.cambio(cx);
+                    })),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.tenue)
+                        .text_center()
+                        .child(format!(
+                            "H.264 · {} kbps · AAC {} kbps",
+                            a.bitrate_kbps, a.audio_kbps
+                        )),
+                ),
+        )
+    }
+
+    // ---------- Barra de estado ----------
+
+    fn barra_estado(&self, t: &Tema, cx: &mut Context<Self>) -> impl IntoElement {
+        let (fps, ms, perdidos, gpu) = self
+            .motor
+            .as_ref()
+            .map(|m| {
+                (
+                    m.estado.fps_real.load(Ordering::Relaxed),
+                    m.estado.ms_frame.load(Ordering::Relaxed),
+                    m.estado.frames_perdidos.load(Ordering::Relaxed),
+                    m.gpu_nombre.clone(),
+                )
+            })
+            .unwrap_or((0, 0, 0, String::new()));
+        let (color, estado) = match (self.inicio_vivo, self.alguno_en_vivo()) {
+            (Some(i), true) => (t.vivo, format!("En vivo · {}", ui::duracion(i.elapsed()))),
+            (Some(_), false) => (t.aviso, "Conectando…".to_string()),
+            (None, _) => (t.tenue, "Sin transmitir".to_string()),
+        };
+        let lento = fps + 2 < self.proyecto.ajustes.fps;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_4()
+            .h(px(30.))
+            .flex_shrink_0()
+            .px_4()
+            .border_t_1()
+            .border_color(t.borde)
+            .text_xs()
+            .text_color(t.tenue)
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .flex_row()
+                    .items_center()
                     .gap_2()
-                    .px_3()
-                    .pb_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_1()
-                            .child(
-                                boton(t, "calidad", format!("{}p{} · {} kbps", a.alto, a.fps, a.bitrate_kbps))
-                                    .text_xs()
-                                    .flex_1()
-                                    .when(ocupado, |d| d.opacity(0.5))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if ocupado {
-                                            this.avisar("Detén la transmisión y la grabación para cambiar la calidad");
-                                            cx.notify();
-                                            return;
-                                        }
-                                        let a = &mut this.proyecto.ajustes;
-                                        // Ciclo de calidades pensadas para el i7 + Radeon 5300M.
-                                        let (w, h, fps, kbps) = match (a.alto, a.fps) {
-                                            (1080, 30) => (1920, 1080, 60, 9000),
-                                            (1080, 60) => (1280, 720, 30, 4500),
-                                            (720, 30) => (1280, 720, 60, 6000),
-                                            _ => (1920, 1080, 30, 6000),
-                                        };
-                                        a.ancho = w;
-                                        a.alto = h;
-                                        a.fps = fps;
-                                        a.bitrate_kbps = kbps;
-                                        a.bitrate_vertical_kbps = kbps * 3 / 4;
-                                        this.cambio(cx);
-                                    })),
-                            )
-                            .child(
-                                boton(t, "vertical", if a.vertical_activo { "9:16 ✓" } else { "9:16" })
-                                    .text_xs()
-                                    .when(a.vertical_activo, |d| d.border_color(t.acento))
-                                    .when(ocupado, |d| d.opacity(0.5))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if ocupado {
-                                            this.avisar("Detén la transmisión y la grabación para cambiar el lienzo vertical");
-                                            cx.notify();
-                                            return;
-                                        }
-                                        this.proyecto.ajustes.vertical_activo = !this.proyecto.ajustes.vertical_activo;
-                                        this.cambio(cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("transmitir")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .h(px(44.))
-                            .rounded_lg()
-                            .font_weight(FontWeight::BOLD)
-                            .cursor_pointer()
-                            .map(|d| {
-                                if transmitiendo {
-                                    d.bg(t.vivo).text_color(gpui::rgb(0xFFFFFF)).child("Detener transmisión")
-                                } else {
-                                    d.bg(t.acento).text_color(t.sobre_acento).child("Transmitir")
-                                }
-                            })
-                            .hover(|s| s.opacity(0.9))
-                            .on_click(cx.listener(|this, _, _, cx| this.alternar_transmision(cx))),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .id("grabar")
-                                    .flex_1()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap_2()
-                                    .h(px(36.))
-                                    .rounded_lg()
-                                    .border_1()
-                                    .border_color(if grabando { t.vivo } else { t.borde })
-                                    .cursor_pointer()
-                                    .hover({
-                                        let h = t.panel2;
-                                        move |s| s.bg(h)
-                                    })
-                                    .child(punto(t.vivo))
-                                    .child(if grabando { "Detener grabación" } else { "Grabar" })
-                                    .on_click(cx.listener(|this, _, _, cx| this.alternar_grabacion(cx))),
-                            )
-                            .child(
-                                boton(t, "carpeta", "📁").w(px(36.)).h(px(36.)).on_click(cx.listener(|this, _, _, cx| {
-                                    let c = crate::almacen::carpeta_grabaciones(&this.proyecto);
-                                    let _ = std::fs::create_dir_all(&c);
-                                    match &this.ultima_grabacion {
-                                        Some(r) => cx.reveal_path(r),
-                                        None => cx.open_url(&format!("file://{}", c.display())),
-                                    }
-                                })),
-                            ),
-                    ),
+                    .child(punto(color))
+                    .child(estado),
+            )
+            .when(self.inicio_grabacion.is_some(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .text_color(t.vivo)
+                        .child(punto(t.vivo))
+                        .child("REC"),
+                )
+            })
+            .child(div().flex_1())
+            .child(
+                div()
+                    .when(lento, |d| d.text_color(t.aviso))
+                    .child(format!("{fps} fps")),
+            )
+            .child(format!("{ms} ms/frame"))
+            .when(perdidos > 0, |d| d.child(format!("{perdidos} perdidos")))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(punto(t.ok))
+                    .child(gpu),
+            )
+            .child(format!("v{}", self.actualizador.version_actual()))
+            .child(
+                div()
+                    .id("diag")
+                    .px_2()
+                    .py(px(2.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover({
+                        let h = t.panel2;
+                        move |s| s.bg(h)
+                    })
+                    .child("Copiar diagnóstico")
+                    .on_click(cx.listener(|this, _, _, cx| this.copiar_diagnostico(cx))),
             )
     }
 }

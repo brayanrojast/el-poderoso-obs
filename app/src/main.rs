@@ -34,7 +34,7 @@ fn main() {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(1360.), px(860.)), cx);
+        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
         let act = actualizador.clone();
         let ventana = cx
             .open_window(
@@ -43,7 +43,9 @@ fn main() {
                     window_min_size: Some(size(px(1100.), px(700.))),
                     titlebar: Some(gpui::TitlebarOptions {
                         title: Some(obs_core::NOMBRE_APP.into()),
-                        ..Default::default()
+                        // Barra de título propia, con los semáforos de macOS integrados.
+                        appears_transparent: true,
+                        traffic_light_position: Some(gpui::point(px(16.), px(17.))),
                     }),
                     ..Default::default()
                 },
