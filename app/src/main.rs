@@ -53,7 +53,7 @@ fn main() {
                         }),
                         ..Default::default()
                     },
-                    move |_, cx| cx.new(|cx| ui::Estudio::new(act, cx)),
+                    move |window, cx| cx.new(|cx| ui::Estudio::new(act, window, cx)),
                 )
                 .expect("no se pudo abrir la ventana");
 

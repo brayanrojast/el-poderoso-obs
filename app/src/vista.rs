@@ -914,6 +914,32 @@ impl Estudio {
                             .on_click(cx.listener(|this, _, _, cx| this.abrir_grabaciones(cx))),
                     ),
             ))
+            .child(titulo_seccion(t, "RENDIMIENTO"))
+            .child(fila(
+                t,
+                "Vista previa",
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        interruptor(t, "vista-previa", a.vista_previa).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.proyecto.ajustes.vista_previa =
+                                    !this.proyecto.ajustes.vista_previa;
+                                this.cambio(cx);
+                                this.refrescar_lienzos(cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(t.tenue)
+                            .child("Apagarla ahorra CPU durante la transmisión"),
+                    ),
+            ))
             .child(titulo_seccion(t, "APARIENCIA"))
             .child(fila(
                 t,
@@ -1406,6 +1432,16 @@ impl Estudio {
                         )
                     })
                     .map(|d| match frame {
+                        _ if !self.proyecto.ajustes.vista_previa => d.child(
+                            div()
+                                .absolute()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(t.tenue)
+                                .child("Vista previa apagada (la transmisión sigue igual)"),
+                        ),
                         Some(pb) => d.child(gpui::surface(cv(&pb)).absolute().size_full()),
                         None => d.child(
                             div()

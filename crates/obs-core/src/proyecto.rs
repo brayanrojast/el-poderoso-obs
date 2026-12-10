@@ -293,6 +293,8 @@ pub struct Ajustes {
     pub transicion: Transicion,
     /// Duración del fundido en milisegundos.
     pub transicion_ms: u32,
+    /// Vista previa encendida (apagarla ahorra CPU; la transmisión no cambia).
+    pub vista_previa: bool,
 }
 
 impl Default for Ajustes {
@@ -314,6 +316,7 @@ impl Default for Ajustes {
             sistema_silenciado: false,
             transicion: Transicion::Fundido,
             transicion_ms: 300,
+            vista_previa: true,
         }
     }
 }
@@ -564,6 +567,7 @@ mod tests_nuevos {
         let p = Proyecto::de_json(json);
         assert_eq!(p.ajustes.transicion, Transicion::Fundido);
         assert_eq!(p.ajustes.transicion_ms, 300);
+        assert!(p.ajustes.vista_previa);
         assert!(!p.escenas[0].pausa);
     }
 }

@@ -123,6 +123,10 @@ pub struct Estudio {
     pub vista_lienzos: Option<gpui::Entity<crate::vista::VistaLienzos>>,
     pub vista_panel: Option<gpui::Entity<crate::vista::VistaPanel>>,
     pub emergente: Option<Emergente>,
+    ventana_activa: bool,
+    ultimo_dibujo: Instant,
+    /// Frames perdidos al empezar la transmisión (el log muestra solo los de esta).
+    perdidos_al_empezar: u64,
     pub historial: Historial,
     /// Escena activa antes de pasar a «Ya vuelvo».
     escena_antes_pausa: Option<usize>,
@@ -136,7 +140,16 @@ pub struct Estudio {
 }
 
 impl Estudio {
-    pub fn new(actualizador: Arc<Actualizador>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        actualizador: Arc<Actualizador>,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // En segundo plano la vista previa se redibuja menos (ahorra CPU; la salida no cambia).
+        cx.observe_window_activation(window, |this, window, _| {
+            this.ventana_activa = window.is_window_active();
+        })
+        .detach();
         let proyecto = almacen::cargar();
         let (motor, error_motor) = match Motor::nuevo(&proyecto.ajustes) {
             Ok(m) => (Some(Arc::new(m)), None),
@@ -225,6 +238,9 @@ impl Estudio {
             ultimo_minuto_log: 0,
             tics: 0,
             emergente: None,
+            ventana_activa: true,
+            ultimo_dibujo: Instant::now(),
+            perdidos_al_empezar: 0,
             historial: {
                 let mut h = Historial::default();
                 h.registrar(&proyecto_inicial);
@@ -242,6 +258,25 @@ impl Estudio {
 
     /// Llegó un frame compuesto: solo se redibujan los lienzos.
     fn frame_nuevo(&mut self, cx: &mut Context<Self>) {
+        if !self.proyecto.ajustes.vista_previa {
+            return;
+        }
+        // Ventana activa: cada frame. En segundo plano: unas 5 veces por segundo.
+        let minimo = if self.ventana_activa {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(200)
+        };
+        if self.ultimo_dibujo.elapsed() < minimo {
+            return;
+        }
+        self.ultimo_dibujo = Instant::now();
+        if let Some(l) = &self.vista_lienzos {
+            l.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    pub fn refrescar_lienzos(&self, cx: &mut Context<Self>) {
         if let Some(l) = &self.vista_lienzos {
             l.update(cx, |_, cx| cx.notify());
         }
@@ -339,7 +374,10 @@ impl Estudio {
                 let mut linea = format!(
                     "En vivo {minuto} min — {} fps, {} frames perdidos",
                     m.estado.fps_real.load(Ordering::Relaxed),
-                    m.estado.frames_perdidos.load(Ordering::Relaxed)
+                    m.estado
+                        .frames_perdidos
+                        .load(Ordering::Relaxed)
+                        .saturating_sub(self.perdidos_al_empezar)
                 );
                 if let Ok(g) = m.destinos.lock() {
                     for d in g.iter() {
@@ -1348,6 +1386,7 @@ impl Estudio {
             log::info!("Transmitiendo a {} destino(s)", lista.len());
             m.iniciar_transmision(lista);
             self.inicio_vivo = Some(Instant::now());
+            self.perdidos_al_empezar = m.estado.frames_perdidos.load(Ordering::Relaxed);
             if self.inicio_grabacion.is_none() {
                 self.marcadores = None;
             }
