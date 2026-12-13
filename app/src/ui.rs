@@ -440,7 +440,7 @@ impl Estudio {
                     m.estado().fps_real.load(Ordering::Relaxed),
                     m.estado().ms_max.load(Ordering::Relaxed),
                     Sis::estado_termico(),
-                    m.estado
+                    m.estado()
                         .frames_perdidos
                         .load(Ordering::Relaxed)
                         .saturating_sub(self.perdidos_al_empezar)
@@ -3212,19 +3212,10 @@ impl Estudio {
                         format!("{} {} — {}", d.lienzo.texto(), host, estado),
                     ));
                 }
-                if let Some((r, e, _)) = m
-                    .grabacion
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|(r, e, i)| (r.clone(), e.clone(), *i)))
-                {
+                if let Some((r, bytes)) = m.grabacion_en_curso() {
                     extra.push((
                         "Grabación".into(),
-                        format!(
-                            "{} ({} MB)",
-                            r.display(),
-                            e.bytes.load(Ordering::Relaxed) / 1_000_000
-                        ),
+                        format!("{} ({} MB)", r.display(), bytes / 1_000_000),
                     ));
                 }
             }

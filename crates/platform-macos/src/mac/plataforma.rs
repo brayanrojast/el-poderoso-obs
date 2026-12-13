@@ -13,6 +13,7 @@ use obs_platform::{
     InfoPantalla, InfoVentana, MotorApi, Permiso, SeccionPrivacidad, Sistema, SystemInfo,
 };
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::sync::Arc;
 
@@ -208,6 +209,12 @@ impl MotorApi for Motor {
     }
     fn grabando(&self) -> bool {
         Motor::grabando(self)
+    }
+    fn grabacion_en_curso(&self) -> Option<(PathBuf, u64)> {
+        self.grabacion.lock().ok().and_then(|g| {
+            g.as_ref()
+                .map(|(r, e, _)| (r.clone(), e.bytes.load(Ordering::Relaxed)))
+        })
     }
     fn error_grabacion(&self) -> Option<String> {
         self.grabacion.lock().ok().and_then(|g| {

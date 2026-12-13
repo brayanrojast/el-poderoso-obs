@@ -276,4 +276,6 @@ pub trait MotorApi: Send + Sync + Sized + 'static {
     fn detener_grabacion(&self) -> Option<PathBuf>;
     fn grabando(&self) -> bool;
     fn error_grabacion(&self) -> Option<String>;
+    /// Archivo que se está grabando y bytes escritos.
+    fn grabacion_en_curso(&self) -> Option<(PathBuf, u64)>;
 }
