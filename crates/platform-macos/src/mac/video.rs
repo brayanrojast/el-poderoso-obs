@@ -65,28 +65,7 @@ struct Compartido {
     error: Mutex<Option<String>>,
 }
 
-/// Estado para la barra de controles.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EstadoVideo {
-    pub posicion_ms: u64,
-    pub duracion_ms: u64,
-    pub reproduciendo: bool,
-    pub bucle: bool,
-    pub escuchar: bool,
-}
-
-/// Qué hacer con un video.
-#[derive(Clone, Copy, Debug)]
-pub enum AccionVideo {
-    Alternar,
-    /// Saltar segundos (negativo = atrás).
-    Saltar(i64),
-    /// Ir a una posición (0.0 a 1.0).
-    Ir(f32),
-    Reiniciar,
-    Bucle,
-    Escuchar,
-}
+pub use obs_platform::{AccionVideo, EstadoVideo};
 
 pub struct Video {
     c: Arc<Compartido>,

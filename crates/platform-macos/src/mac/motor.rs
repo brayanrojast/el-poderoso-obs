@@ -23,9 +23,10 @@ use obs_core::proyecto::{
 use obs_core::publisher::{self, Estadisticas, ParametrosDestino};
 use obs_core::recorder::{self, EstadoGrabacion};
 use obs_core::salidas::Distribuidor;
+pub use obs_platform::{EstadoMotor, InfoFuente};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -138,15 +139,6 @@ fn cuadro(
         t -= d;
     }
     cuadros.last().map(|c| c.0.clone())
-}
-
-/// Estado de una fuente para la interfaz.
-#[derive(Clone)]
-pub struct InfoFuente {
-    pub error: Option<String>,
-    pub aspecto: Option<f32>,
-    /// Páginas, si es una presentación.
-    pub paginas: Option<usize>,
 }
 
 #[derive(Default)]
@@ -427,26 +419,6 @@ struct Encoders {
     v: Option<EncoderVideo>,
 }
 
-/// Estadísticas del motor para la interfaz.
-#[derive(Default)]
-pub struct EstadoMotor {
-    pub fps_real: AtomicU32,
-    pub ms_frame: AtomicU32,
-    /// Frame más lento del último segundo (ms).
-    pub ms_max: AtomicU32,
-    /// Mayor atraso al despertar para un frame en el último segundo (ms): si es alto, macOS
-    /// está frenando el hilo (no es la GPU).
-    pub atraso_max: AtomicU32,
-    /// Peor tiempo del último segundo por etapa (ms): fuentes, subir imágenes, GPU, encoder.
-    pub etapas_max: [AtomicU32; 4],
-    pub frames_perdidos: AtomicU64,
-    pub frames: AtomicU64,
-    pub hardware: AtomicBool,
-    /// Se llama con cada frame compuesto (la interfaz redibuja la vista previa solo entonces).
-    #[allow(clippy::type_complexity)]
-    pub aviso_frame: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
-}
-
 pub struct DestinoVivo {
     pub destino: Destino,
     pub stats: Arc<Estadisticas>,
@@ -455,24 +427,24 @@ pub struct DestinoVivo {
 
 pub struct Motor {
     reloj: Reloj,
-    pub gpu_nombre: String,
-    pub audio: MotorAudio,
+    pub(crate) gpu_nombre: String,
+    pub(crate) audio: MotorAudio,
     entrada_mic: Arc<Mutex<EntradaAudio>>,
     entrada_sistema: Arc<Mutex<EntradaAudio>>,
     mic: Mutex<Option<SesionAv>>,
     sistema: Mutex<Option<Captura>>,
-    pub error_mic: Mutex<Option<String>>,
-    pub error_sistema: Mutex<Option<String>>,
+    pub(crate) error_mic: Mutex<Option<String>>,
+    pub(crate) error_sistema: Mutex<Option<String>>,
     fuentes: Arc<Mutex<Fuentes>>,
     escenario: Arc<Mutex<Escenario>>,
     encoders: Arc<Mutex<Encoders>>,
     dist_h: Arc<Mutex<Distribuidor>>,
     dist_v: Arc<Mutex<Distribuidor>>,
-    pub preview_h: Arc<Ranura>,
-    pub preview_v: Arc<Ranura>,
-    pub estado: Arc<EstadoMotor>,
-    pub destinos: Mutex<Vec<DestinoVivo>>,
-    pub grabacion: Mutex<Option<(PathBuf, Arc<EstadoGrabacion>, u64)>>,
+    pub(crate) preview_h: Arc<Ranura>,
+    pub(crate) preview_v: Arc<Ranura>,
+    pub(crate) estado: Arc<EstadoMotor>,
+    pub(crate) destinos: Mutex<Vec<DestinoVivo>>,
+    pub(crate) grabacion: Mutex<Option<(PathBuf, Arc<EstadoGrabacion>, u64)>>,
     /// Se suelta al destruir el motor: así termina el hilo de fuentes.
     tx_fuentes: Option<mpsc::Sender<Vec<ClaveFuente>>>,
     detener: Arc<AtomicBool>,

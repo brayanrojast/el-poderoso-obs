@@ -12,6 +12,7 @@ pub mod motor;
 pub mod navegador;
 pub mod pantalla;
 pub mod permisos;
+mod plataforma;
 pub mod presentacion;
 pub mod ranura;
 pub mod subtitulos;
@@ -20,5 +21,6 @@ pub mod video;
 
 pub use gpu::Gpu;
 pub use motor::{AccionReloj, Motor};
+pub use plataforma::Mac;
 pub use ranura::{PixelBuffer, Ranura};
 pub use video::{AccionVideo, EstadoVideo};

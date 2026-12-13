@@ -31,38 +31,7 @@ const LATENCIA_US: i64 = 40_000;
 /// Si una fuente acumula más que esto, se descarta lo viejo (resincroniza).
 const MAX_ACUMULADO: usize = SAMPLE_RATE as usize * CANALES * 15 / 100;
 
-/// f32 en un atómico.
-#[derive(Default)]
-pub struct AtomicF32(AtomicU32);
-impl AtomicF32 {
-    pub fn nuevo(v: f32) -> Self {
-        AtomicF32(AtomicU32::new(v.to_bits()))
-    }
-    pub fn leer(&self) -> f32 {
-        f32::from_bits(self.0.load(Ordering::Relaxed))
-    }
-    pub fn poner(&self, v: f32) {
-        self.0.store(v.to_bits(), Ordering::Relaxed)
-    }
-}
-
-/// Controles y medidores compartidos con la interfaz.
-pub struct ControlAudio {
-    pub vol_mic: AtomicF32,
-    pub vol_sistema: AtomicF32,
-    /// Volumen de los videos que se reproducen en la app.
-    pub vol_media: AtomicF32,
-    /// Picos por canal [izquierdo, derecho], ya con el volumen aplicado.
-    pub pico_mic: [AtomicF32; 2],
-    pub pico_sistema: [AtomicF32; 2],
-    pub pico_media: [AtomicF32; 2],
-    pub pico_master: [AtomicF32; 2],
-    pub bloques: AtomicU64,
-    pub subidas_desborde: AtomicU64,
-    /// Bloques que no llegaron al encoder (Mac en reposo, desborde): se suman al tiempo para no desincronizar.
-    pub bloques_saltados: AtomicU64,
-    pub detener: AtomicBool,
-}
+pub use obs_platform::{AtomicF32, ControlAudio};
 
 pub type SalidaPaquetes = Arc<Mutex<Option<Arc<dyn Fn(Paquete) + Send + Sync>>>>;
 

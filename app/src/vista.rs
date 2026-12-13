@@ -3,6 +3,7 @@
 //! Distribución: barra de título, lienzos arriba (horizontal y vertical lado a lado),
 //! panel inferior con escenas, fuentes, mezclador, destinos y controles, y barra de estado.
 
+use crate::plataforma::{AccionVideo, MotorApi, Permiso};
 use crate::tema::{self, Tema};
 use crate::ui::{self, Emergente, Estudio};
 use crate::updater::Estado as EstadoUpd;
@@ -14,7 +15,6 @@ use gpui::{
 use obs_core::escenario::AccionReloj;
 use obs_core::proyecto::{Forma, Fuente, Lienzo, Tema as TemaProyecto};
 use obs_core::publisher::EstadoDestino;
-use platform_macos::AccionVideo;
 use std::sync::atomic::Ordering;
 
 const ALTO_DOCK: f32 = 300.;
@@ -40,18 +40,16 @@ pub struct VistaLienzos(pub WeakEntity<Estudio>);
 
 /// Ventana Proyector: solo la salida horizontal sobre negro, sin controles.
 /// Guarda directo la ranura del video: no lee el estudio (que puede estar actualizándose).
-pub struct VistaProyector(pub std::sync::Arc<platform_macos::Ranura>);
+pub struct VistaProyector(pub std::sync::Arc<crate::plataforma::Vista>);
 
 impl Render for VistaProyector {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let frame = self.0.tomar();
+        let frame = crate::plataforma::cuadro(&self.0);
         div()
             .size_full()
             .bg(rgb(0x000000))
             .relative()
-            .when_some(frame, |d, pb| {
-                d.child(gpui::surface(cv(&pb)).absolute().size_full())
-            })
+            .when_some(frame, |d, c| d.child(c))
     }
 }
 
@@ -1390,9 +1388,9 @@ impl Estudio {
             .as_ref()
             .map(|m| {
                 (
-                    m.estado.fps_real.load(Ordering::Relaxed),
-                    m.estado.ms_frame.load(Ordering::Relaxed),
-                    m.estado.frames_perdidos.load(Ordering::Relaxed),
+                    m.estado().fps_real.load(Ordering::Relaxed),
+                    m.estado().ms_frame.load(Ordering::Relaxed),
+                    m.estado().frames_perdidos.load(Ordering::Relaxed),
                 )
             })
             .unwrap_or_default();
@@ -1642,7 +1640,7 @@ impl Estudio {
 
     fn zona_lienzos(&self, t: &Tema, cx: &Oyente) -> Div {
         let vertical = self.proyecto.ajustes.vertical_activo;
-        let sin_permiso = self.permiso_pantalla != platform_macos::permisos::Permiso::Concedido;
+        let sin_permiso = self.permiso_pantalla != Permiso::Concedido;
         div()
             .flex_1()
             .min_h(px(0.))
@@ -1829,11 +1827,7 @@ impl Estudio {
         let frame = self
             .motor
             .as_ref()
-            .map(|m| match lienzo {
-                Lienzo::Horizontal => m.preview_h.clone(),
-                Lienzo::Vertical => m.preview_v.clone(),
-            })
-            .and_then(|r| r.tomar());
+            .and_then(|m| crate::plataforma::cuadro(&m.vista(lienzo)));
         let medidas = self.medidas.clone();
 
         // Área real del video (encajado) y marco de la capa seleccionada, relativos al contenedor.
@@ -1937,7 +1931,7 @@ impl Estudio {
                                 .text_color(t.tenue)
                                 .child("Vista previa apagada (la transmisión sigue igual)"),
                         ),
-                        Some(pb) => d.child(gpui::surface(cv(&pb)).absolute().size_full()),
+                        Some(c) => d.child(c),
                         None => d.child(
                             div()
                                 .absolute()
@@ -2681,15 +2675,15 @@ impl Estudio {
 
     fn col_mezclador(&self, t: &Tema, cx: &Oyente) -> Div {
         let a = &self.proyecto.ajustes;
-        let leer = |p: &[platform_macos::audio::AtomicF32; 2]| [p[0].leer(), p[1].leer()];
+        let leer = |p: &[crate::plataforma::AtomicF32; 2]| [p[0].leer(), p[1].leer()];
         let (pm, ps, pt, nombre_mic, err_mic, err_sis) = match &self.motor {
             Some(m) => (
-                leer(&m.audio.control.pico_mic),
-                leer(&m.audio.control.pico_sistema),
-                leer(&m.audio.control.pico_master),
+                leer(&m.control_audio().pico_mic),
+                leer(&m.control_audio().pico_sistema),
+                leer(&m.control_audio().pico_master),
                 m.nombre_microfono(),
-                m.error_mic.lock().ok().and_then(|e| e.clone()),
-                m.error_sistema.lock().ok().and_then(|e| e.clone()),
+                m.error_microfono(),
+                m.error_audio_sistema(),
             ),
             None => ([0.0; 2], [0.0; 2], [0.0; 2], None, None, None),
         };
@@ -3107,9 +3101,9 @@ impl Estudio {
             .as_ref()
             .map(|m| {
                 (
-                    m.estado.fps_real.load(Ordering::Relaxed),
-                    m.estado.ms_frame.load(Ordering::Relaxed),
-                    m.estado.frames_perdidos.load(Ordering::Relaxed),
+                    m.estado().fps_real.load(Ordering::Relaxed),
+                    m.estado().ms_frame.load(Ordering::Relaxed),
+                    m.estado().frames_perdidos.load(Ordering::Relaxed),
                 )
             })
             .unwrap_or((0, 0, 0));
@@ -3208,13 +3202,6 @@ impl Estudio {
                     .on_click(cx.listener(|this, _, _, cx| this.copiar_diagnostico(cx))),
             )
     }
-}
-
-/// El lienzo en el tipo de CoreVideo que entiende gpui (misma memoria, sin copiar).
-fn cv(pb: &platform_macos::PixelBuffer) -> core_video::pixel_buffer::CVPixelBuffer {
-    use core_foundation::base::TCFType;
-    // SAFETY: el puntero es un CVPixelBuffer válido; wrap_under_get_rule suma su propia referencia.
-    unsafe { core_video::pixel_buffer::CVPixelBuffer::wrap_under_get_rule(pb.como_ptr() as _) }
 }
 
 /// "m:ss" (o "-m:ss" pasado el tiempo), igual que en el video.

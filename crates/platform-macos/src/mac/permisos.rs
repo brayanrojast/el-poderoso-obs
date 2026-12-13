@@ -7,22 +7,7 @@ use objc2_av_foundation::{
 };
 use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Permiso {
-    Concedido,
-    Denegado,
-    SinPreguntar,
-}
-
-impl Permiso {
-    pub fn texto(self) -> &'static str {
-        match self {
-            Permiso::Concedido => "concedido",
-            Permiso::Denegado => "denegado",
-            Permiso::SinPreguntar => "sin pedir",
-        }
-    }
-}
+pub use obs_platform::Permiso;
 
 pub fn pantalla() -> Permiso {
     if CGPreflightScreenCaptureAccess() {

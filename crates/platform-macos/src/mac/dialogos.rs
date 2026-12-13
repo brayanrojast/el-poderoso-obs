@@ -11,32 +11,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 use std::sync::mpsc;
 
-#[derive(Debug, Clone)]
-pub struct Campo {
-    pub etiqueta: String,
-    pub valor: String,
-    pub secreto: bool,
-    pub ejemplo: String,
-}
-
-impl Campo {
-    pub fn texto(etiqueta: &str, valor: &str, ejemplo: &str) -> Campo {
-        Campo {
-            etiqueta: etiqueta.into(),
-            valor: valor.into(),
-            secreto: false,
-            ejemplo: ejemplo.into(),
-        }
-    }
-    pub fn secreto(etiqueta: &str, valor: &str) -> Campo {
-        Campo {
-            etiqueta: etiqueta.into(),
-            valor: valor.into(),
-            secreto: true,
-            ejemplo: String::new(),
-        }
-    }
-}
+pub use obs_platform::Campo;
 
 fn rect(w: f64, h: f64) -> NSRect {
     NSRect {

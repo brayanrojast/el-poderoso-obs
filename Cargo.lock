@@ -4004,6 +4004,9 @@ dependencies = [
 [[package]]
 name = "obs-platform"
 version = "0.0.0"
+dependencies = [
+ "obs-core",
+]
 
 [[package]]
 name = "once_cell"

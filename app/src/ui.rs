@@ -1,6 +1,10 @@
 //! Estado de la interfaz y acciones (sin dibujar: eso está en vista.rs).
 
 use crate::almacen;
+use crate::plataforma::{
+    AccionVideo, Campo, EstadoVideo, InfoDispositivo, InfoPantalla, InfoVentana, Motor, MotorApi,
+    Permiso, SeccionPrivacidad, Sis, Sistema,
+};
 use crate::updater::{Actualizador, Estado as EstadoUpd};
 use gpui::{AppContext, Bounds, ClipboardItem, Context, Pixels, Point};
 use obs_core::chat::MensajeChat;
@@ -11,11 +15,6 @@ use obs_core::proyecto::{
     Destino, Esquina, Fuente, Lienzo, ModoReloj, Proyecto, Rect, Tema, Transicion,
 };
 use obs_core::publisher::EstadoDestino;
-use platform_macos::camara::{self, InfoDispositivo};
-use platform_macos::dialogos::{self, Campo};
-use platform_macos::pantalla::{self, InfoPantalla, InfoVentana};
-use platform_macos::permisos::{self, Permiso};
-use platform_macos::{llavero, AccionVideo, EstadoVideo, Motor};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -208,12 +207,12 @@ impl Estudio {
                 (None, Some(e))
             }
         };
-        let permiso_pantalla = permisos::pantalla();
+        let permiso_pantalla = Sis::permiso_pantalla();
         log::info!(
             "Permisos — pantalla: {}, cámara: {}, micrófono: {}",
             permiso_pantalla.texto(),
-            permisos::camara().texto(),
-            permisos::microfono().texto()
+            Sis::permiso_camara().texto(),
+            Sis::permiso_microfono().texto()
         );
         if let Some(m) = &motor {
             m.actualizar(&proyecto);
@@ -235,7 +234,7 @@ impl Estudio {
         // Vista previa: el compositor avisa con cada frame (30 por segundo); sin sondeos.
         if let Some(m) = &motor {
             let (tx, mut rx) = futures::channel::mpsc::unbounded::<()>();
-            *m.estado.aviso_frame.lock().unwrap() = Some(Box::new(move || {
+            *m.estado().aviso_frame.lock().unwrap() = Some(Box::new(move || {
                 let _ = tx.unbounded_send(());
             }));
             cx.spawn(async move |this, cx| {
@@ -414,12 +413,7 @@ impl Estudio {
             }
         }
         // Error de la grabación (disco lleno, carpeta sin permiso…): avisar y detenerla.
-        let error_rec = self.motor.as_ref().and_then(|m| {
-            m.grabacion.lock().ok().and_then(|g| {
-                g.as_ref()
-                    .and_then(|(_, e, _)| e.error.lock().ok().and_then(|x| x.clone()))
-            })
-        });
+        let error_rec = self.motor.as_ref().and_then(|m| m.error_grabacion());
         if let Some(e) = error_rec {
             log::error!("Grabación: {e}");
             if let Some(m) = &self.motor {
@@ -443,24 +437,22 @@ impl Estudio {
                 self.ultimo_minuto_log = minuto;
                 let mut linea = format!(
                     "En vivo {minuto} min — {} fps (máx {} ms), temperatura {}, {} frames perdidos",
-                    m.estado.fps_real.load(Ordering::Relaxed),
-                    m.estado.ms_max.load(Ordering::Relaxed),
-                    platform_macos::motor::estado_termico(),
+                    m.estado().fps_real.load(Ordering::Relaxed),
+                    m.estado().ms_max.load(Ordering::Relaxed),
+                    Sis::estado_termico(),
                     m.estado
                         .frames_perdidos
                         .load(Ordering::Relaxed)
                         .saturating_sub(self.perdidos_al_empezar)
                 );
-                if let Ok(g) = m.destinos.lock() {
-                    for d in g.iter() {
-                        linea.push_str(&format!(
-                            "; {}: {} {:.0} MB, {} reconexiones",
-                            d.destino.nombre,
-                            d.stats.estado().texto(),
-                            d.stats.bytes.load(Ordering::Relaxed) as f64 / 1e6,
-                            d.stats.reconexiones.load(Ordering::Relaxed)
-                        ));
-                    }
+                for (destino, stats) in m.destinos() {
+                    linea.push_str(&format!(
+                        "; {}: {} {:.0} MB, {} reconexiones",
+                        destino.nombre,
+                        stats.estado().texto(),
+                        stats.bytes.load(Ordering::Relaxed) as f64 / 1e6,
+                        stats.reconexiones.load(Ordering::Relaxed)
+                    ));
                 }
                 log::info!("{linea}");
             }
@@ -535,7 +527,7 @@ impl Estudio {
                     Ok(l) if l.len() == 1 => self.agregar_pantalla(&l[0], cx),
                     Ok(l) if !l.is_empty() => {
                         let ops = l.iter().map(|p| p.nombre.clone()).collect();
-                        let rx = dialogos::elegir(
+                        let rx = Sis::elegir(
                             "Agregar pantalla",
                             "¿Qué pantalla quieres capturar?",
                             ops,
@@ -566,7 +558,7 @@ impl Estudio {
                                 }
                             })
                             .collect();
-                        let rx = dialogos::elegir(
+                        let rx = Sis::elegir(
                             "Agregar ventana",
                             "¿Qué ventana quieres capturar?",
                             ops,
@@ -599,7 +591,7 @@ impl Estudio {
                                 }
                             })
                             .collect();
-                        let rx = dialogos::elegir(
+                        let rx = Sis::elegir(
                             "Invitado de Teams",
                             "¿Qué ventana de Teams? Elige la de la reunión.",
                             ops,
@@ -736,7 +728,7 @@ impl Estudio {
                 if let Some(i) = r {
                     let (nombre, url, lienzo) = PRESETS[i];
                     let nombre = nombre.split(" (").next().unwrap_or(nombre).to_string();
-                    let rx = dialogos::pedir(
+                    let rx = Sis::pedir(
                         "Nuevo destino",
                         "La clave se guarda en el Llavero de macOS, nunca en archivos.",
                         vec![
@@ -762,7 +754,7 @@ impl Estudio {
                 let r = recibir!(rx, Pendiente::BorrarDestino(id, rx));
                 if r {
                     self.proyecto.destinos.retain(|d| d.id != id);
-                    llavero::borrar(id);
+                    Sis::borrar_clave(id);
                     self.cambio(cx);
                 }
                 None
@@ -803,8 +795,8 @@ impl Estudio {
 
     fn error_captura(&mut self, e: &str) {
         log::warn!("Captura: {e}");
-        if permisos::pantalla() != Permiso::Concedido {
-            self.permiso_pantalla = permisos::pantalla();
+        if Sis::permiso_pantalla() != Permiso::Concedido {
+            self.permiso_pantalla = Sis::permiso_pantalla();
             self.avisar("Falta el permiso de grabación de pantalla");
         } else {
             self.avisar(format!("No se pudo listar: {e}"));
@@ -1061,22 +1053,20 @@ impl Estudio {
         let Some(m) = &self.motor else { return };
         let ahora = Instant::now();
         let mut vistos = Vec::new();
-        if let Ok(g) = m.destinos.lock() {
-            for d in g.iter() {
-                let id = d.destino.id;
-                vistos.push(id);
-                let bytes = d.stats.bytes.load(Ordering::Relaxed);
-                if let Some((b0, t0)) = self.bytes_previos.get(&id) {
-                    let seg = ahora.duration_since(*t0).as_secs_f32().max(0.001);
-                    let kbps = bytes.saturating_sub(*b0) as f32 * 8.0 / 1000.0 / seg;
-                    let v = self.velocidad.entry(id).or_default();
-                    v.push_back(kbps);
-                    while v.len() > MUESTRAS_RED {
-                        v.pop_front();
-                    }
+        for (destino, stats) in m.destinos() {
+            let id = destino.id;
+            vistos.push(id);
+            let bytes = stats.bytes.load(Ordering::Relaxed);
+            if let Some((b0, t0)) = self.bytes_previos.get(&id) {
+                let seg = ahora.duration_since(*t0).as_secs_f32().max(0.001);
+                let kbps = bytes.saturating_sub(*b0) as f32 * 8.0 / 1000.0 / seg;
+                let v = self.velocidad.entry(id).or_default();
+                v.push_back(kbps);
+                while v.len() > MUESTRAS_RED {
+                    v.pop_front();
                 }
-                self.bytes_previos.insert(id, (bytes, ahora));
             }
+            self.bytes_previos.insert(id, (bytes, ahora));
         }
         self.bytes_previos.retain(|id, _| vistos.contains(id));
         self.velocidad.retain(|id, _| vistos.contains(id));
@@ -1151,7 +1141,7 @@ impl Estudio {
     pub fn pedir_pantalla(&mut self) {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(pantalla::listar_pantallas());
+            let _ = tx.send(Sis::listar_pantallas());
         });
         self.pendientes.push(Pendiente::ListaPantallas(rx));
     }
@@ -1159,33 +1149,33 @@ impl Estudio {
     pub fn pedir_ventana(&mut self) {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(pantalla::listar_ventanas());
+            let _ = tx.send(Sis::listar_ventanas());
         });
         self.pendientes.push(Pendiente::ListaVentanas(rx));
     }
 
     pub fn pedir_camara(&mut self) {
-        match permisos::camara() {
+        match Sis::permiso_camara() {
             Permiso::Denegado => {
                 self.avisar("Sin permiso de cámara: actívalo en Ajustes del Sistema");
-                permisos::abrir_ajustes(permisos::AJUSTES_CAMARA);
+                Sis::abrir_ajustes(SeccionPrivacidad::Camara);
                 return;
             }
             Permiso::SinPreguntar => {
                 // Abrir la cámara antes de tener permiso la deja en negro: primero el permiso.
-                permisos::pedir_av(false, |ok| log::info!("Permiso de cámara: {ok}"));
+                Sis::pedir_av(false, |ok| log::info!("Permiso de cámara: {ok}"));
                 self.avisar("Permite la cámara y vuelve a tocar «Cámara»");
                 return;
             }
             Permiso::Concedido => {}
         }
-        let l = camara::listar_camaras();
+        let l = Sis::listar_camaras();
         if l.is_empty() {
             self.avisar("No se encontró ninguna cámara");
             return;
         }
         let ops = l.iter().map(|d| d.nombre.clone()).collect();
-        let rx = dialogos::elegir(
+        let rx = Sis::elegir(
             "Agregar cámara",
             "¿Qué cámara quieres usar?",
             ops,
@@ -1195,13 +1185,13 @@ impl Estudio {
     }
 
     pub fn pedir_microfono(&mut self) {
-        let l = camara::listar_microfonos();
+        let l = Sis::listar_microfonos();
         if l.is_empty() {
             self.avisar("No se encontró ningún micrófono");
             return;
         }
         let ops = l.iter().map(|d| d.nombre.clone()).collect();
-        let rx = dialogos::elegir("Micrófono", "¿Qué micrófono quieres usar?", ops, "Usar");
+        let rx = Sis::elegir("Micrófono", "¿Qué micrófono quieres usar?", ops, "Usar");
         self.pendientes.push(Pendiente::ElegirMicrofono(l, rx));
     }
 
@@ -1224,7 +1214,7 @@ impl Estudio {
                     .extension()
                     .map(|e| e.to_string_lossy().to_lowercase())
                     .unwrap_or_default();
-                if !platform_macos::video::EXTENSIONES.contains(&ext.as_str()) {
+                if !Sis::EXTENSIONES_VIDEO.contains(&ext.as_str()) {
                     v.avisar("Elige un video MP4, MOV o M4V");
                     v.refrescar(cx);
                     return;
@@ -1378,7 +1368,7 @@ impl Estudio {
 
     pub fn pedir_encuesta(&mut self) {
         let hex = |c: u32| format!("#{c:06X}");
-        let rx = dialogos::pedir(
+        let rx = Sis::pedir(
             "Encuesta del chat",
             "Escribe la pregunta y de 2 a 6 opciones separadas por |. El público vota escribiendo 1, 2, 3… (o el nombre de la opción) en el chat. Cuenta un voto por persona: si cambia de opinión, vale el último.",
             vec![
@@ -1651,7 +1641,7 @@ impl Estudio {
             })
             .unwrap_or(("¡Hola!".into(), 64.0, 0xFFFF_FFFF, None));
         let hex = |c: u32| format!("#{:06X}", c >> 8);
-        let rx = dialogos::pedir(
+        let rx = Sis::pedir(
             if id.is_some() {
                 "Editar texto"
             } else {
@@ -1926,7 +1916,7 @@ impl Estudio {
                 )
             }
         };
-        let rx = dialogos::pedir(
+        let rx = Sis::pedir(
             titulo,
             &info,
             campos,
@@ -2178,7 +2168,7 @@ impl Estudio {
                     .extension()
                     .map(|e| e.to_string_lossy().to_lowercase())
                     .unwrap_or_default();
-                if !platform_macos::video::EXTENSIONES.contains(&ext.as_str()) {
+                if !Sis::EXTENSIONES_VIDEO.contains(&ext.as_str()) {
                     v.avisar("Elige un video MOV (con transparencia) o MP4");
                     v.refrescar(cx);
                     return;
@@ -2373,7 +2363,7 @@ impl Estudio {
                 return;
             }
         }
-        let Some(ranura) = self.motor.as_ref().map(|m| m.preview_h.clone()) else {
+        let Some(ranura) = self.motor.as_ref().map(|m| m.vista(Lienzo::Horizontal)) else {
             return;
         };
         // Abrir fuera de esta actualización: la ventana nueva se dibuja al abrirse.
@@ -2417,7 +2407,7 @@ impl Estudio {
     pub fn pedir_teams(&mut self) {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(pantalla::listar_ventanas().map(|l| {
+            let _ = tx.send(Sis::listar_ventanas().map(|l| {
                 l.into_iter()
                     .filter(|v| v.app.to_lowercase().contains("teams"))
                     .collect::<Vec<_>>()
@@ -2427,7 +2417,7 @@ impl Estudio {
     }
 
     pub fn pedir_chat(&mut self) {
-        let rx = dialogos::pedir(
+        let rx = Sis::pedir(
             "Agregar chat",
             "Pega el link de tu directo de YouTube (o de YouTube Studio) o el de tu canal de Twitch. El chat aparece como la ventana de chat, con su fondo oscuro.",
             vec![Campo::texto("Link del directo o canal", "", "https://www.youtube.com/watch?v=…")],
@@ -2514,7 +2504,7 @@ impl Estudio {
                 _ => None,
             })
             .unwrap_or((String::new(), 800, 600));
-        let rx = dialogos::pedir(
+        let rx = Sis::pedir(
             if id.is_some() {
                 "Editar navegador"
             } else {
@@ -2635,7 +2625,7 @@ impl Estudio {
             .find(|c| c.id == id)
             .map(|c| c.nombre.clone())
             .unwrap_or_default();
-        let rx = dialogos::pedir(
+        let rx = Sis::pedir(
             "Renombrar fuente",
             "",
             vec![Campo::texto("Nombre", &nombre, "")],
@@ -2651,7 +2641,7 @@ impl Estudio {
             .get(i)
             .map(|e| e.nombre.clone())
             .unwrap_or_default();
-        let rx = dialogos::pedir(
+        let rx = Sis::pedir(
             "Renombrar escena",
             "",
             vec![Campo::texto("Nombre", &nombre, "")],
@@ -2671,7 +2661,7 @@ impl Estudio {
             .get(i)
             .map(|e| e.nombre.clone())
             .unwrap_or_default();
-        let rx = dialogos::confirmar(
+        let rx = Sis::confirmar(
             &format!("¿Borrar «{nombre}»?"),
             "Se borran también sus fuentes.",
             "Borrar",
@@ -2683,7 +2673,7 @@ impl Estudio {
 
     pub fn pedir_destino_nuevo(&mut self) {
         let ops = PRESETS.iter().map(|p| p.0.to_string()).collect();
-        let rx = dialogos::elegir(
+        let rx = Sis::elegir(
             "Nuevo destino",
             "¿A dónde quieres transmitir?",
             ops,
@@ -2696,8 +2686,8 @@ impl Estudio {
         let Some(d) = self.proyecto.destinos.iter().find(|d| d.id == id).cloned() else {
             return;
         };
-        let tiene = llavero::leer(id).is_some();
-        let rx = dialogos::pedir(
+        let tiene = Sis::leer_clave(id).is_some();
+        let rx = Sis::pedir(
             &format!("Editar {}", d.nombre),
             if tiene {
                 "Deja la clave vacía para mantener la actual."
@@ -2723,7 +2713,7 @@ impl Estudio {
             .find(|d| d.id == id)
             .map(|d| d.nombre.clone())
             .unwrap_or_default();
-        let rx = dialogos::confirmar(
+        let rx = Sis::confirmar(
             &format!("¿Borrar el destino «{nombre}»?"),
             "También se borra su clave del Llavero.",
             "Borrar",
@@ -2777,7 +2767,7 @@ impl Estudio {
             }
         };
         if !clave.is_empty() {
-            if let Err(e) = llavero::guardar(id, &clave) {
+            if let Err(e) = Sis::guardar_clave(id, &clave) {
                 self.avisar(e);
             }
         }
@@ -2800,7 +2790,7 @@ impl Estudio {
             let mut lista = Vec::new();
             let mut sin_clave = Vec::new();
             for d in self.proyecto.destinos.iter().filter(|d| d.activo) {
-                match llavero::leer(d.id) {
+                match Sis::leer_clave(d.id) {
                     Some(k) if !k.is_empty() => lista.push((d.clone(), k)),
                     _ => sin_clave.push(d.nombre.clone()),
                 }
@@ -2818,7 +2808,7 @@ impl Estudio {
             log::info!("Transmitiendo a {} destino(s)", lista.len());
             m.iniciar_transmision(lista);
             self.inicio_vivo = Some(Instant::now());
-            self.perdidos_al_empezar = m.estado.frames_perdidos.load(Ordering::Relaxed);
+            self.perdidos_al_empezar = m.estado().frames_perdidos.load(Ordering::Relaxed);
             if self.inicio_grabacion.is_none() {
                 self.marcadores = None;
             }
@@ -2859,26 +2849,23 @@ impl Estudio {
     pub fn alguno_en_vivo(&self) -> bool {
         self.motor
             .as_ref()
-            .and_then(|m| {
-                m.destinos
-                    .lock()
-                    .ok()
-                    .map(|g| g.iter().any(|d| d.stats.estado() == EstadoDestino::EnVivo))
+            .map(|m| {
+                m.destinos()
+                    .iter()
+                    .any(|(_, s)| s.estado() == EstadoDestino::EnVivo)
             })
             .unwrap_or(false)
     }
 
     pub fn estado_destino(&self, id: u64) -> Option<(EstadoDestino, u64, String)> {
         let m = self.motor.as_ref()?;
-        let g = m.destinos.lock().ok()?;
-        let d = g.iter().find(|d| d.destino.id == id)?;
-        let err = d
-            .stats
+        let (_, stats) = m.destinos().into_iter().find(|(d, _)| d.id == id)?;
+        let err = stats
             .ultimo_error
             .lock()
             .map(|e| e.clone())
             .unwrap_or_default();
-        Some((d.stats.estado(), d.stats.bytes.load(Ordering::Relaxed), err))
+        Some((stats.estado(), stats.bytes.load(Ordering::Relaxed), err))
     }
 
     // ---------- Edición en la preview ----------
@@ -3096,8 +3083,8 @@ impl Estudio {
     }
 
     pub fn pedir_permiso_pantalla(&mut self) {
-        if !permisos::pedir_pantalla() {
-            permisos::abrir_ajustes(permisos::AJUSTES_PANTALLA);
+        if !Sis::pedir_pantalla() {
+            Sis::abrir_ajustes(SeccionPrivacidad::Pantalla);
         }
         self.avisar("Después de dar el permiso, cierra y vuelve a abrir la app");
     }
@@ -3108,16 +3095,19 @@ impl Estudio {
         let mut extra: Vec<(String, String)> = Vec::new();
         extra.push((
             "Permiso pantalla".into(),
-            permisos::pantalla().texto().into(),
+            Sis::permiso_pantalla().texto().into(),
         ));
-        extra.push(("Permiso cámara".into(), permisos::camara().texto().into()));
+        extra.push((
+            "Permiso cámara".into(),
+            Sis::permiso_camara().texto().into(),
+        ));
         extra.push((
             "Permiso micrófono".into(),
-            permisos::microfono().texto().into(),
+            Sis::permiso_microfono().texto().into(),
         ));
         match &self.motor {
             Some(m) => {
-                extra.push(("GPU composición".into(), m.gpu_nombre.clone()));
+                extra.push(("GPU composición".into(), m.gpu_nombre()));
                 let a = &self.proyecto.ajustes;
                 extra.push((
                     "Lienzo".into(),
@@ -3134,14 +3124,14 @@ impl Estudio {
                     "Composición".into(),
                     format!(
                         "{} fps reales, {} ms/frame (máx {} ms, atraso máx {} ms), {} frames perdidos",
-                        m.estado.fps_real.load(Ordering::Relaxed),
-                        m.estado.ms_frame.load(Ordering::Relaxed),
-                        m.estado.ms_max.load(Ordering::Relaxed),
-                        m.estado.atraso_max.load(Ordering::Relaxed),
-                        m.estado.frames_perdidos.load(Ordering::Relaxed)
+                        m.estado().fps_real.load(Ordering::Relaxed),
+                        m.estado().ms_frame.load(Ordering::Relaxed),
+                        m.estado().ms_max.load(Ordering::Relaxed),
+                        m.estado().atraso_max.load(Ordering::Relaxed),
+                        m.estado().frames_perdidos.load(Ordering::Relaxed)
                     ),
                 ));
-                let e = &m.estado.etapas_max;
+                let e = &m.estado().etapas_max;
                 extra.push((
                     "Etapas (peor del último segundo)".into(),
                     format!(
@@ -3152,13 +3142,10 @@ impl Estudio {
                         e[3].load(Ordering::Relaxed)
                     ),
                 ));
-                extra.push((
-                    "Temperatura".into(),
-                    platform_macos::motor::estado_termico().into(),
-                ));
+                extra.push(("Temperatura".into(), Sis::estado_termico().into()));
                 extra.push((
                     "Encoder por hardware".into(),
-                    if m.estado.hardware.load(Ordering::Relaxed) {
+                    if m.estado().hardware.load(Ordering::Relaxed) {
                         "sí".into()
                     } else {
                         "no / sin usar".into()
@@ -3167,13 +3154,7 @@ impl Estudio {
                 extra.push((
                     "Micrófono".into(),
                     m.nombre_microfono()
-                        .or_else(|| {
-                            m.error_mic
-                                .lock()
-                                .ok()
-                                .and_then(|e| e.clone())
-                                .map(|e| format!("error: {e}"))
-                        })
+                        .or_else(|| m.error_microfono().map(|e| format!("error: {e}")))
                         .unwrap_or_else(|| "apagado".into()),
                 ));
                 extra.push((
@@ -3181,10 +3162,7 @@ impl Estudio {
                     if m.audio_sistema_activo() {
                         "activo".into()
                     } else {
-                        m.error_sistema
-                            .lock()
-                            .ok()
-                            .and_then(|e| e.clone())
+                        m.error_audio_sistema()
                             .map(|e| format!("error: {e}"))
                             .unwrap_or("apagado".into())
                     },
@@ -3193,8 +3171,8 @@ impl Estudio {
                     "Audio (bloques / desbordes)".into(),
                     format!(
                         "{} / {}",
-                        m.audio.control.bloques.load(Ordering::Relaxed),
-                        m.audio.control.subidas_desborde.load(Ordering::Relaxed)
+                        m.control_audio().bloques.load(Ordering::Relaxed),
+                        m.control_audio().subidas_desborde.load(Ordering::Relaxed)
                     ),
                 ));
                 for c in &self.proyecto.escena().capas {
@@ -3334,11 +3312,11 @@ fn medir_uso() -> Arc<std::sync::Mutex<(f32, u64)>> {
 /// Arranca micrófono y audio del sistema en segundo plano (pueden tardar o pedir permiso).
 fn iniciar_audio(m: Arc<Motor>, mic_id: Option<String>, con_pantalla: bool) {
     std::thread::spawn(move || {
-        match permisos::microfono() {
+        match Sis::permiso_microfono() {
             Permiso::Concedido => m.poner_microfono(true, mic_id.as_deref()),
             Permiso::SinPreguntar => {
                 let m2 = m.clone();
-                permisos::pedir_av(true, move |ok| {
+                Sis::pedir_av(true, move |ok| {
                     if ok {
                         m2.poner_microfono(true, mic_id.as_deref());
                     }

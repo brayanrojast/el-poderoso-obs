@@ -5,6 +5,7 @@ mod diagnostico;
 mod iconos;
 mod logs;
 mod menu;
+mod plataforma;
 mod tema;
 mod ui;
 mod updater;

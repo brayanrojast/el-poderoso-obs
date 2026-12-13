@@ -16,11 +16,7 @@ use objc2_core_media::CMSampleBuffer;
 use objc2_foundation::{NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSString};
 use std::sync::{Arc, Mutex};
 
-#[derive(Debug, Clone)]
-pub struct InfoDispositivo {
-    pub id: String,
-    pub nombre: String,
-}
+pub use obs_platform::InfoDispositivo;
 
 fn listar(tipo: &objc2_av_foundation::AVMediaType) -> Vec<InfoDispositivo> {
     unsafe {

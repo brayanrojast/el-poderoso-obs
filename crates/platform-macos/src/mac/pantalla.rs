@@ -20,22 +20,7 @@ use std::time::Duration;
 /// kCVPixelFormatType_32BGRA
 pub const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 
-#[derive(Debug, Clone)]
-pub struct InfoPantalla {
-    pub id: u32,
-    pub nombre: String,
-    pub ancho: u32,
-    pub alto: u32,
-}
-
-#[derive(Debug, Clone)]
-pub struct InfoVentana {
-    pub id: u32,
-    pub titulo: String,
-    pub app: String,
-    pub ancho: u32,
-    pub alto: u32,
-}
+pub use obs_platform::{InfoPantalla, InfoVentana};
 
 struct Contenido(Retained<SCShareableContent>);
 unsafe impl Send for Contenido {}
