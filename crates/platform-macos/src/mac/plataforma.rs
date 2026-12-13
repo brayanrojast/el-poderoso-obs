@@ -2,19 +2,18 @@
 
 use super::motor::Motor;
 use super::ranura::Ranura;
-use super::{camara, dialogos, llavero, pantalla, permisos, video};
+use super::{camara, llavero, pantalla, permisos, video};
 use obs_core::chat::MensajeChat;
 use obs_core::clock::Reloj;
 use obs_core::escenario::AccionReloj;
 use obs_core::proyecto::{Ajustes, Destino, Fuente, Lienzo, Proyecto};
 use obs_core::publisher::Estadisticas;
 use obs_platform::{
-    AccionVideo, Campo, ControlAudio, EstadoMotor, EstadoVideo, InfoDispositivo, InfoFuente,
-    InfoPantalla, InfoVentana, MotorApi, Permiso, SeccionPrivacidad, Sistema, SystemInfo,
+    AccionVideo, ControlAudio, EstadoMotor, EstadoVideo, InfoDispositivo, InfoFuente, InfoPantalla,
+    InfoVentana, MotorApi, Permiso, SeccionPrivacidad, Sistema, SystemInfo,
 };
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
 use std::sync::Arc;
 
 /// macOS.
@@ -69,26 +68,6 @@ impl Sistema for Mac {
     }
     fn borrar_clave(destino_id: u64) {
         llavero::borrar(destino_id)
-    }
-
-    fn pedir(
-        titulo: &str,
-        info: &str,
-        campos: Vec<Campo>,
-        boton: &str,
-    ) -> mpsc::Receiver<Option<Vec<String>>> {
-        dialogos::pedir(titulo, info, campos, boton)
-    }
-    fn elegir(
-        titulo: &str,
-        info: &str,
-        opciones: Vec<String>,
-        boton: &str,
-    ) -> mpsc::Receiver<Option<usize>> {
-        dialogos::elegir(titulo, info, opciones, boton)
-    }
-    fn confirmar(titulo: &str, info: &str, boton: &str) -> mpsc::Receiver<bool> {
-        dialogos::confirmar(titulo, info, boton)
     }
 
     fn estado_termico() -> &'static str {

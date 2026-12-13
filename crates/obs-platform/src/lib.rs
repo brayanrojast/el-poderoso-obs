@@ -8,7 +8,6 @@ use obs_core::proyecto::{Ajustes, Destino, Fuente, Lienzo, Proyecto};
 use obs_core::publisher::Estadisticas;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 /// Información del sistema para el diagnóstico.
@@ -150,34 +149,6 @@ pub struct InfoVentana {
     pub alto: u32,
 }
 
-/// Campo de un formulario.
-#[derive(Debug, Clone)]
-pub struct Campo {
-    pub etiqueta: String,
-    pub valor: String,
-    pub secreto: bool,
-    pub ejemplo: String,
-}
-
-impl Campo {
-    pub fn texto(etiqueta: &str, valor: &str, ejemplo: &str) -> Campo {
-        Campo {
-            etiqueta: etiqueta.into(),
-            valor: valor.into(),
-            secreto: false,
-            ejemplo: ejemplo.into(),
-        }
-    }
-    pub fn secreto(etiqueta: &str, valor: &str) -> Campo {
-        Campo {
-            etiqueta: etiqueta.into(),
-            valor: valor.into(),
-            secreto: true,
-            ejemplo: String::new(),
-        }
-    }
-}
-
 /// Servicios del sistema que usa la app (sin estado: funciones asociadas).
 pub trait Sistema {
     type Motor: MotorApi;
@@ -205,23 +176,6 @@ pub trait Sistema {
     fn guardar_clave(destino_id: u64, clave: &str) -> Result<(), String>;
     fn leer_clave(destino_id: u64) -> Option<String>;
     fn borrar_clave(destino_id: u64);
-
-    // Diálogos nativos.
-    /// Formulario con campos de texto. Devuelve los valores o None si se cancela.
-    fn pedir(
-        titulo: &str,
-        info: &str,
-        campos: Vec<Campo>,
-        boton: &str,
-    ) -> mpsc::Receiver<Option<Vec<String>>>;
-    /// Lista desplegable para elegir una opción.
-    fn elegir(
-        titulo: &str,
-        info: &str,
-        opciones: Vec<String>,
-        boton: &str,
-    ) -> mpsc::Receiver<Option<usize>>;
-    fn confirmar(titulo: &str, info: &str, boton: &str) -> mpsc::Receiver<bool>;
 
     // Diagnóstico.
     /// Temperatura según el sistema (si está caliente, frena la CPU y la GPU).

@@ -2,7 +2,6 @@ pub mod audio;
 pub mod camara;
 mod cf;
 pub mod compositor;
-pub mod dialogos;
 pub mod encoder_video;
 pub mod entrada_audio;
 pub mod gpu;

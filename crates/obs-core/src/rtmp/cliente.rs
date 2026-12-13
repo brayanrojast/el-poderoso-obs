@@ -75,6 +75,21 @@ fn es_espera(e: &io::Error) -> bool {
 impl ClienteRtmp {
     /// Conecta y deja el stream listo para enviar medios.
     pub fn publicar(url: &UrlRtmp, clave: &str, timeout: Duration) -> Result<Self, ErrorRtmp> {
+        let mut c = Self::conectar(url, timeout)?;
+        c.iniciar_publicacion(clave, timeout)?;
+        Ok(c)
+    }
+
+    /// Prueba de conexión: TCP (o TLS), handshake y `connect` a la app, sin publicar ni usar
+    /// la clave. Si responde, el servidor y la app de la URL son correctos.
+    pub fn probar(url: &UrlRtmp, timeout: Duration) -> Result<(), ErrorRtmp> {
+        let c = Self::conectar(url, timeout)?;
+        c.con.cerrar();
+        Ok(())
+    }
+
+    /// TCP/TLS, handshake y `connect` a la app.
+    fn conectar(url: &UrlRtmp, timeout: Duration) -> Result<Self, ErrorRtmp> {
         let mut con = Conexion::conectar(&url.host, url.puerto, url.tls, timeout)?;
         handshake::hacer(&mut con)?;
         // A partir de aquí las lecturas son cortas; las esperas se controlan con plazos.
@@ -90,11 +105,11 @@ impl ClienteRtmp {
             salida: Vec::with_capacity(64 * 1024),
             enviados: 0,
         };
-        c.iniciar(url, clave, timeout)?;
+        c.conectar_app(url, timeout)?;
         Ok(c)
     }
 
-    fn iniciar(&mut self, url: &UrlRtmp, clave: &str, timeout: Duration) -> Result<(), ErrorRtmp> {
+    fn conectar_app(&mut self, url: &UrlRtmp, timeout: Duration) -> Result<(), ErrorRtmp> {
         self.enviar_control(
             chunk::TIPO_SET_CHUNK_SIZE,
             &(TAM_CHUNK as u32).to_be_bytes(),
@@ -119,7 +134,10 @@ impl ClienteRtmp {
             ],
         )?;
         self.esperar_resultado(1.0, timeout, "respuesta a connect")?;
+        Ok(())
+    }
 
+    fn iniciar_publicacion(&mut self, clave: &str, timeout: Duration) -> Result<(), ErrorRtmp> {
         self.comando(
             0,
             &[

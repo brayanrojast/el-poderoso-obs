@@ -3,14 +3,16 @@
 //! Distribución: barra de título, lienzos arriba (horizontal y vertical lado a lado),
 //! panel inferior con escenas, fuentes, mezclador, destinos y controles, y barra de estado.
 
+use crate::formularios;
 use crate::plataforma::{AccionVideo, MotorApi, Permiso};
 use crate::tema::{self, Tema};
 use crate::ui::{self, Emergente, Estudio};
 use crate::updater::Estado as EstadoUpd;
 use gpui::{
     anchored, canvas, div, prelude::*, px, relative, rgb, rgba, svg, AnyElement, AnyView, App,
-    ClickEvent, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Rgba, SharedString, Stateful, StyleRefinement, Svg, WeakEntity, Window,
+    ClickEvent, CursorStyle, Div, Focusable, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Rgba, SharedString, Stateful, StyleRefinement, Svg, WeakEntity,
+    Window,
 };
 use obs_core::escenario::AccionReloj;
 use obs_core::proyecto::{Forma, Fuente, Lienzo, Tema as TemaProyecto};
@@ -89,9 +91,10 @@ impl Render for VistaPanel {
 }
 
 impl Render for Estudio {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tema::de(self.proyecto.ajustes.tema);
         let oyente = Oyente(cx.weak_entity());
+        let formulario = self.capa_formulario(&t, window, cx);
         let lienzos = self.vista_lienzos.clone();
         let panel = self.vista_panel.clone();
         div()
@@ -130,6 +133,7 @@ impl Render for Estudio {
             .when_some(self.emergente, |d, em| {
                 d.child(self.capa_emergente(&t, em, cx))
             })
+            .when_some(formulario, |d, f| d.child(f))
             .when_some(self.aviso.as_ref().map(|a| a.0.clone()), |d, texto| {
                 d.child(
                     div()
@@ -152,6 +156,563 @@ impl Render for Estudio {
                         ),
                 )
             })
+    }
+}
+
+// ---------- Formularios ----------
+
+impl Estudio {
+    /// El formulario abierto, encima de todo (oscurece el resto; no se cierra al tocar fuera).
+    fn capa_formulario(
+        &mut self,
+        t: &Tema,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        use formularios::Clase;
+        // Primer dibujo: colores del tema y foco en el primer campo (o en el formulario).
+        if let Some(f) = self.form.as_mut() {
+            if f.enfocar {
+                f.enfocar = false;
+                let (texto, ejemplo, cursor) = (
+                    gpui::Hsla::from(t.texto),
+                    gpui::Hsla::from(t.tenue),
+                    gpui::Hsla::from(t.acento),
+                );
+                let entradas = f.entradas();
+                for e in &entradas {
+                    e.update(cx, |e, _| {
+                        e.color_texto = texto;
+                        e.color_ejemplo = ejemplo;
+                        e.color_cursor = cursor;
+                    });
+                }
+                match entradas.first() {
+                    Some(e) => window.focus(&e.focus_handle(cx)),
+                    None => window.focus(&f.foco),
+                }
+            }
+        }
+        let f = self.form.as_ref()?;
+        let p = &f.pedido;
+        let mut cuerpo = div()
+            .id("form-cuerpo")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .px_5()
+            .py_2()
+            .max_h(px(520.))
+            .overflow_y_scroll();
+        match &p.clase {
+            Clase::Formulario(campos) => {
+                for (i, campo) in campos.iter().enumerate() {
+                    let control = self.control_formulario(t, i, campo, &f.controles[i], cx);
+                    let mut bloque = div().flex().flex_col().gap_1();
+                    if !campo.etiqueta.is_empty() {
+                        bloque = bloque.child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.tenue)
+                                .child(campo.etiqueta.clone()),
+                        );
+                    }
+                    bloque = bloque.child(control);
+                    if !campo.ayuda.is_empty() {
+                        bloque = bloque.child(
+                            div()
+                                .text_xs()
+                                .text_color(t.tenue)
+                                .child(campo.ayuda.clone()),
+                        );
+                    }
+                    cuerpo = cuerpo.child(bloque);
+                }
+            }
+            Clase::Elegir(opciones) => {
+                for (i, o) in opciones.iter().enumerate() {
+                    cuerpo = cuerpo.child(
+                        item_menu(
+                            t,
+                            format!("form-op-{i}"),
+                            None,
+                            o.clone(),
+                            None,
+                            f.elegida == i,
+                        )
+                        .on_click(cx.listener(
+                            move |this, e: &ClickEvent, _, cx| {
+                                if let Some(f) = this.form.as_mut() {
+                                    f.elegida = i;
+                                }
+                                // Doble clic: elegir y seguir.
+                                if e.click_count() >= 2 {
+                                    this.aceptar_form(cx);
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    );
+                }
+            }
+            Clase::Confirmar => {}
+        }
+        let peligro = matches!(p.clase, Clase::Confirmar)
+            && (p.boton.contains("Borrar") || p.boton.contains("Eliminar"));
+        let principal = div()
+            .id("form-aceptar")
+            .px_4()
+            .h(px(34.))
+            .flex()
+            .items_center()
+            .rounded_lg()
+            .cursor_pointer()
+            .font_weight(FontWeight::SEMIBOLD)
+            .bg(if peligro { t.vivo } else { t.acento })
+            .text_color(t.sobre_acento)
+            .hover(|s| s.opacity(0.9))
+            .child(p.boton.clone())
+            .on_click(cx.listener(|this, _, _, cx| this.aceptar_form(cx)));
+        let tarjeta = div()
+            .id("formulario")
+            .key_context("Formulario")
+            .track_focus(&f.foco)
+            .on_action(cx.listener(|this, _: &formularios::Aceptar, _, cx| this.aceptar_form(cx)))
+            .on_action(cx.listener(|this, _: &formularios::Cancelar, _, cx| this.cancelar_form(cx)))
+            .on_action(
+                cx.listener(|this, _: &formularios::Siguiente, w, cx| {
+                    this.mover_foco_form(1, w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &formularios::Anterior, w, cx| {
+                    this.mover_foco_form(-1, w, cx)
+                }),
+            )
+            .w(px(if matches!(p.clase, Clase::Confirmar) {
+                420.
+            } else {
+                540.
+            }))
+            .flex()
+            .flex_col()
+            .rounded_xl()
+            .bg(t.panel)
+            .border_1()
+            .border_color(t.borde)
+            .shadow_lg()
+            .text_sm()
+            .on_mouse_down(
+                MouseButton::Left,
+                |_: &MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation(),
+            )
+            .child(
+                div()
+                    .px_5()
+                    .pt_5()
+                    .pb_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .child(p.titulo.clone()),
+                    )
+                    .when(!p.info.is_empty(), |d| {
+                        d.child(div().text_color(t.tenue).child(p.info.clone()))
+                    }),
+            )
+            .child(cuerpo)
+            .when_some(f.error.clone(), |d, e| {
+                d.child(div().px_5().pt_1().text_color(t.vivo).child(e))
+            })
+            .child(
+                div()
+                    .px_5()
+                    .py_4()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        boton(t, "form-cancelar", "Cancelar")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancelar_form(cx))),
+                    )
+                    .child(principal),
+            );
+        Some(
+            div()
+                .id("fondo-formulario")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(rgba(0x0000_0099))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx: &mut App| {
+                    cx.stop_propagation()
+                })
+                .child(tarjeta)
+                .into_any_element(),
+        )
+    }
+
+    fn mover_foco_form(&mut self, paso: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &self.form else { return };
+        let entradas = f.entradas();
+        if entradas.is_empty() {
+            return;
+        }
+        let n = entradas.len() as i32;
+        let actual = entradas
+            .iter()
+            .position(|e| e.focus_handle(cx).is_focused(window))
+            .map(|i| i as i32)
+            .unwrap_or(-1);
+        let sig = (actual + paso).rem_euclid(n) as usize;
+        window.focus(&entradas[sig].focus_handle(cx));
+    }
+
+    /// Un campo del formulario según su tipo.
+    fn control_formulario(
+        &self,
+        t: &Tema,
+        i: usize,
+        campo: &formularios::Campo,
+        control: &formularios::Control,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use formularios::{Control, Tipo};
+        let caja = |e: &gpui::Entity<crate::entrada::Entrada>| {
+            div()
+                .flex_1()
+                .min_w(px(0.))
+                .h(px(32.))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded_md()
+                .bg(t.fondo)
+                .border_1()
+                .border_color(t.borde)
+                .child(e.clone())
+        };
+        match (control, &campo.tipo) {
+            (Control::Texto(e), Tipo::Secreto) => {
+                let ver = e.read(cx).ver;
+                let e2 = e.clone();
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .child(caja(e))
+                    .child(
+                        icono_boton(
+                            t,
+                            format!("form-ver-{i}"),
+                            if ver { "eye-off" } else { "eye" },
+                        )
+                        .border_1()
+                        .border_color(t.borde)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            e2.update(cx, |e, cx| {
+                                e.ver = !e.ver;
+                                cx.notify();
+                            });
+                        })),
+                    )
+                    .into_any_element()
+            }
+            (Control::Texto(e), Tipo::Color) => {
+                let actual = formularios::leer_color(e.read(cx).contenido());
+                let mut fila = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(28.))
+                            .h(px(28.))
+                            .flex_shrink_0()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(t.borde)
+                            .bg(rgb(actual.unwrap_or(0x000000))),
+                    )
+                    .child(div().w(px(110.)).flex().child(caja(e)));
+                for (k, c) in formularios::MUESTRAS.iter().copied().enumerate() {
+                    let e2 = e.clone();
+                    let sel = actual == Some(c);
+                    fila = fila.child(
+                        div()
+                            .id(SharedString::from(format!("form-color-{i}-{k}")))
+                            .w(px(22.))
+                            .h(px(22.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .bg(rgb(c))
+                            .border_2()
+                            .border_color(if sel { t.texto } else { t.borde })
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                let h = format!("#{c:06X}");
+                                e2.update(cx, |e, cx| e.poner(&h, cx));
+                            })),
+                    );
+                }
+                fila.into_any_element()
+            }
+            (Control::Texto(e), Tipo::Numero { .. }) => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .child(
+                    icono_boton(t, format!("form-menos-{i}"), "minus")
+                        .border_1()
+                        .border_color(t.borde)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(mut f) = this.form.take() {
+                                f.sumar(i, -1, cx);
+                                this.form = Some(f);
+                            }
+                        })),
+                )
+                .child(div().w(px(90.)).flex().child(caja(e)))
+                .child(
+                    icono_boton(t, format!("form-mas-{i}"), "plus")
+                        .border_1()
+                        .border_color(t.borde)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(mut f) = this.form.take() {
+                                f.sumar(i, 1, cx);
+                                this.form = Some(f);
+                            }
+                        })),
+                )
+                .into_any_element(),
+            (Control::Texto(e), _) => div().flex().child(caja(e)).into_any_element(),
+            (Control::Opciones(sel), Tipo::Opciones(ops)) => {
+                let mut d = div().flex().flex_row().flex_wrap().gap_1();
+                for (k, o) in ops.iter().enumerate() {
+                    d = d.child(
+                        chip_sel(t, format!("form-op-{i}-{k}"), o.clone(), *sel == k).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(mut f) = this.form.take() {
+                                    f.elegir_opcion(i, k, cx);
+                                    this.form = Some(f);
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                d.into_any_element()
+            }
+            (Control::Interruptor(b), _) => div()
+                .flex()
+                .child(
+                    interruptor(t, format!("form-sw-{i}"), *b).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(Control::Interruptor(b)) =
+                                this.form.as_mut().and_then(|f| f.controles.get_mut(i))
+                            {
+                                *b = !*b;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .into_any_element(),
+            (Control::Lista(filas), Tipo::Lista { min, max }) => {
+                let mut d = div().flex().flex_col().gap_1();
+                for (k, e) in filas.iter().enumerate() {
+                    d = d.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(18.))
+                                    .text_xs()
+                                    .text_color(t.tenue)
+                                    .child(format!("{}.", k + 1)),
+                            )
+                            .child(caja(e)),
+                    );
+                }
+                let n = filas.len();
+                let mut botones = div().flex().flex_row().gap_1().pl(px(26.));
+                if n < *max {
+                    botones =
+                        botones.child(chip(t, format!("form-mas-fila-{i}"), "+ Agregar").on_click(
+                            cx.listener(move |this, _, w, cx| {
+                                if let Some(mut f) = this.form.take() {
+                                    f.fila_lista(i, true, cx);
+                                    // Colores y foco a la fila nueva.
+                                    if let Some(Control::Lista(filas)) = f.controles.get(i) {
+                                        if let Some(e) = filas.last() {
+                                            let t = tema::de(this.proyecto.ajustes.tema);
+                                            e.update(cx, |e, _| {
+                                                e.color_texto = t.texto.into();
+                                                e.color_ejemplo = t.tenue.into();
+                                                e.color_cursor = t.acento.into();
+                                            });
+                                            w.focus(&e.focus_handle(cx));
+                                        }
+                                    }
+                                    this.form = Some(f);
+                                }
+                                cx.notify();
+                            }),
+                        ));
+                }
+                if n > (*min).max(1) {
+                    botones = botones.child(
+                        chip(t, format!("form-menos-fila-{i}"), "− Quitar la última").on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(mut f) = this.form.take() {
+                                    f.fila_lista(i, false, cx);
+                                    this.form = Some(f);
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+                d.child(botones).into_any_element()
+            }
+            (Control::Prueba(r), _) => {
+                let texto = r.lock().ok().and_then(|g| g.clone());
+                let color = match texto.as_deref() {
+                    Some(x) if x.starts_with('✓') => t.ok,
+                    Some(x) if x.starts_with('✗') => t.vivo,
+                    _ => t.tenue,
+                };
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        boton(t, format!("form-probar-{i}"), "Probar conexión")
+                            .flex_shrink_0()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(f) = &this.form {
+                                    f.probar(i, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(color)
+                            .child(texto.unwrap_or_else(|| {
+                                "Revisa que el servidor responda, sin salir al aire.".into()
+                            })),
+                    )
+                    .into_any_element()
+            }
+            _ => div().into_any_element(),
+        }
+    }
+
+    /// Ventana «Prueba de conexión y equipo».
+    fn ventana_prueba(&self, t: &Tema, cx: &mut Context<Self>) -> Div {
+        use obs_core::prueba::Nivel;
+        let (lineas, corriendo) = self
+            .prueba
+            .lock()
+            .map(|g| (g.lineas.clone(), g.corriendo))
+            .unwrap_or_default();
+        let e = self.uso.lock().map(|g| *g).unwrap_or_default();
+        let hay_twitch = self
+            .proyecto
+            .destinos
+            .iter()
+            .any(|d| d.url.contains("twitch.tv"));
+        let mut lista = div().flex().flex_col().gap_2();
+        if lineas.is_empty() && !corriendo {
+            lista = lista.child(div().text_color(t.tenue).child(
+                "Revisa tu internet (ping y servidores de cada destino) y si tu computador aguanta la transmisión. No sale nada al aire.",
+            ));
+        }
+        for (nivel, texto) in lineas {
+            let color = match nivel {
+                Nivel::Bien => t.ok,
+                Nivel::Justo => t.aviso,
+                Nivel::Insuficiente => t.vivo,
+            };
+            lista = lista.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .child(div().pt(px(6.)).child(punto(color)))
+                    .child(div().flex_1().child(texto)),
+            );
+        }
+        if corriendo {
+            lista = lista.child(div().text_color(t.tenue).child("Probando…"));
+        }
+        caja_menu(t, 560.)
+            .p_5()
+            .gap_3()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Prueba de conexión y equipo"),
+            )
+            .child(div().text_xs().text_color(t.tenue).child(format!(
+                "Ahora: CPU {:.0} % · RAM libre {:.1} de {:.0} GB · la app usa {} MB",
+                e.cpu_total,
+                e.ram_libre_mb as f32 / 1024.0,
+                e.ram_total_mb as f32 / 1024.0,
+                e.ram_app_mb
+            )))
+            .child(lista)
+            .child(
+                div()
+                    .pt_2()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        boton(
+                            t,
+                            "prueba-iniciar",
+                            if corriendo {
+                                "Probando…"
+                            } else {
+                                "Probar ahora"
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.iniciar_prueba(cx))),
+                    )
+                    .when(hay_twitch, |d| {
+                        d.child(
+                            boton(t, "prueba-twitch", "Medir subida con Twitch (20 s)").on_click(
+                                cx.listener(|this, _, _, cx| this.iniciar_prueba_twitch(cx)),
+                            ),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        boton(t, "prueba-cerrar", "Cerrar")
+                            .on_click(cx.listener(|this, _, _, cx| this.cerrar_emergente(cx))),
+                    ),
+            )
     }
 }
 
@@ -755,6 +1316,13 @@ impl Estudio {
                     .into_any_element(),
                 None => div().into_any_element(),
             },
+            Emergente::Prueba => fondo
+                .bg(rgba(0x0000_0088))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(self.ventana_prueba(t, cx))
+                .into_any_element(),
             Emergente::Estadisticas => fondo
                 .child(
                     div()
@@ -1396,7 +1964,11 @@ impl Estudio {
                 )
             })
             .unwrap_or_default();
-        let (cpu, mb) = self.uso.lock().map(|u| *u).unwrap_or_default();
+        let (cpu, mb) = self
+            .uso
+            .lock()
+            .map(|u| (u.cpu_app, u.ram_app_mb))
+            .unwrap_or_default();
         let a = &self.proyecto.ajustes;
         let destinos: Vec<Div> = self
             .proyecto
@@ -3110,7 +3682,11 @@ impl Estudio {
                 )
             })
             .unwrap_or((0, 0, 0));
-        let (cpu, mb) = self.uso.lock().map(|g| *g).unwrap_or((0.0, 0));
+        let (cpu, mb) = self
+            .uso
+            .lock()
+            .map(|g| (g.cpu_app, g.ram_app_mb))
+            .unwrap_or((0.0, 0));
         let (color, estado) = match (self.inicio_vivo, self.alguno_en_vivo()) {
             (Some(i), true) => (t.vivo, format!("En vivo · {}", ui::duracion(i.elapsed()))),
             (Some(_), false) => (t.aviso, "Conectando…".to_string()),
@@ -3186,6 +3762,24 @@ impl Estudio {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.abrir_emergente(Emergente::Estadisticas, cx)
                     })),
+            )
+            .child(
+                div()
+                    .id("prueba-conexion")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(ico("check", 12., t.tenue))
+                    .child("Probar conexión")
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.abrir_emergente(Emergente::Prueba, cx)),
+                    ),
             )
             .child(format!("v{}", self.actualizador.version_actual()))
             .child(

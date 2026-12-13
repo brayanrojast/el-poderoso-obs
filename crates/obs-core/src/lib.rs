@@ -16,6 +16,7 @@ pub mod hora;
 pub mod media;
 pub mod mp4;
 pub mod proyecto;
+pub mod prueba;
 pub mod publisher;
 pub mod recorder;
 pub mod resultados;

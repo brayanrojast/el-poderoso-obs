@@ -23,6 +23,7 @@ actions!(
         YaVuelvo,
         Marcador,
         Estadisticas,
+        PruebaConexion,
         PaginaSiguiente,
         AgregarPresentacion,
         AgregarChat,
@@ -130,6 +131,8 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
     en_estudio!(PaginaAnterior, |e, cx| e.pagina(-1, cx));
     en_estudio!(Estadisticas, |e, cx| e
         .abrir_emergente(Emergente::Estadisticas, cx));
+    en_estudio!(PruebaConexion, |e, cx| e
+        .abrir_emergente(Emergente::Prueba, cx));
     en_estudio!(LienzoVertical, |e, cx| e.alternar_vertical(cx));
     en_estudio!(CambiarTema, |e, cx| e.alternar_tema(cx));
     en_estudio!(CopiarDiagnostico, |e, cx| e.copiar_diagnostico(cx));
@@ -272,6 +275,7 @@ pub fn instalar(cx: &mut App, ventana: WindowHandle<Estudio>) {
                 MenuItem::action("Tema claro / oscuro", CambiarTema),
                 MenuItem::separator(),
                 MenuItem::action("Estadísticas", Estadisticas),
+                MenuItem::action("Prueba de conexión y equipo…", PruebaConexion),
             ],
         },
         Menu {

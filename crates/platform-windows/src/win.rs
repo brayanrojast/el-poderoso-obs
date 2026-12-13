@@ -6,12 +6,11 @@ use obs_core::escenario::AccionReloj;
 use obs_core::proyecto::{Ajustes, Destino, Fuente, Lienzo, Proyecto};
 use obs_core::publisher::Estadisticas;
 use obs_platform::{
-    AccionVideo, Campo, ControlAudio, EstadoMotor, EstadoVideo, InfoDispositivo, InfoFuente,
-    InfoPantalla, InfoVentana, MotorApi, Permiso, SeccionPrivacidad, Sistema,
+    AccionVideo, ControlAudio, EstadoMotor, EstadoVideo, InfoDispositivo, InfoFuente, InfoPantalla,
+    InfoVentana, MotorApi, Permiso, SeccionPrivacidad, Sistema,
 };
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::mpsc;
 use std::sync::Arc;
 
 /// Windows 10/11.
@@ -36,12 +35,6 @@ fn powershell(script: &str) -> String {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "?".into())
-}
-
-/// Un canal que nunca responde (el diálogo aún no existe en Windows: cuenta como cancelado).
-fn sin_dialogo<T>(que: &str) -> mpsc::Receiver<T> {
-    log::warn!("Diálogo «{que}»: todavía no disponible en Windows");
-    mpsc::channel().1
 }
 
 impl Sistema for Windows {
@@ -103,26 +96,6 @@ impl Sistema for Windows {
         if let Ok(e) = keyring::Entry::new(SERVICIO, &cuenta(destino_id)) {
             let _ = e.delete_credential();
         }
-    }
-
-    fn pedir(
-        titulo: &str,
-        _info: &str,
-        _campos: Vec<Campo>,
-        _boton: &str,
-    ) -> mpsc::Receiver<Option<Vec<String>>> {
-        sin_dialogo(titulo)
-    }
-    fn elegir(
-        titulo: &str,
-        _info: &str,
-        _opciones: Vec<String>,
-        _boton: &str,
-    ) -> mpsc::Receiver<Option<usize>> {
-        sin_dialogo(titulo)
-    }
-    fn confirmar(titulo: &str, _info: &str, _boton: &str) -> mpsc::Receiver<bool> {
-        sin_dialogo(titulo)
     }
 
     fn estado_termico() -> &'static str {

@@ -1,9 +1,10 @@
 //! Estado de la interfaz y acciones (sin dibujar: eso está en vista.rs).
 
 use crate::almacen;
+use crate::formularios::{self, Campo};
 use crate::plataforma::{
-    AccionVideo, Campo, EstadoVideo, InfoDispositivo, InfoPantalla, InfoVentana, Motor, MotorApi,
-    Permiso, SeccionPrivacidad, Sis, Sistema,
+    AccionVideo, EstadoVideo, InfoDispositivo, InfoPantalla, InfoVentana, Motor, MotorApi, Permiso,
+    SeccionPrivacidad, Sis, Sistema,
 };
 use crate::updater::{Actualizador, Estado as EstadoUpd};
 use gpui::{AppContext, Bounds, ClipboardItem, Context, Pixels, Point};
@@ -14,6 +15,7 @@ use obs_core::historial::Historial;
 use obs_core::proyecto::{
     Destino, Esquina, Fuente, Lienzo, ModoReloj, Proyecto, Rect, Tema, Transicion,
 };
+use obs_core::prueba::Equipo;
 use obs_core::publisher::EstadoDestino;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -39,8 +41,7 @@ pub enum Pendiente {
     Encuesta(Receiver<Option<Vec<String>>>),
     /// Zócalo, cintillo o temporizador (nuevo o editado).
     Grafico(Grafico, Option<u64>, Receiver<Option<Vec<String>>>),
-    PresetDestino(Receiver<Option<usize>>),
-    FormDestino(Option<u64>, Lienzo, Receiver<Option<Vec<String>>>),
+    FormDestino(Option<u64>, Receiver<Option<Vec<String>>>),
     BorrarDestino(u64, Receiver<bool>),
     RenombrarEscena(usize, Receiver<Option<Vec<String>>>),
     BorrarEscena(usize, Receiver<bool>),
@@ -115,6 +116,8 @@ pub enum Emergente {
     /// Filtros de la capa con ese id.
     Filtros(u64),
     Estadisticas,
+    /// Prueba de conexión y equipo.
+    Prueba,
 }
 
 /// Segundos de historia en la gráfica de estadísticas.
@@ -154,8 +157,8 @@ pub struct Estudio {
     /// Archivo de la grabación en curso.
     grabacion_actual: Option<std::path::PathBuf>,
     pub permiso_pantalla: Permiso,
-    /// Uso de CPU (%) y memoria (MB) de la app, medido cada 2 s.
-    pub uso: Arc<std::sync::Mutex<(f32, u64)>>,
+    /// CPU y RAM del equipo y de la app, medidos cada 2 s.
+    pub uso: Arc<std::sync::Mutex<Equipo>>,
     ultimo_minuto_log: u64,
     tics: u32,
     pub vista_lienzos: Option<gpui::Entity<crate::vista::VistaLienzos>>,
@@ -186,6 +189,23 @@ pub struct Estudio {
     bytes_previos: HashMap<u64, (u64, Instant)>,
     /// Último toque de Transmitir/Grabar, para ignorar dobles clics.
     ultimo_toque: Option<Instant>,
+    /// Formulario abierto (encima de todo).
+    pub form: Option<formularios::Activo>,
+    /// Prueba de conexión y equipo: líneas del resultado y si sigue corriendo.
+    pub prueba: Arc<std::sync::Mutex<EstadoPrueba>>,
+    /// Prueba de subida con Twitch en curso: destino y cuándo empezó.
+    prueba_twitch: Option<(u64, Instant)>,
+    /// Último aviso de equipo sobrecargado o de internet lento.
+    ultimo_aviso_equipo: Option<Instant>,
+    /// Segundos seguidos en que cada destino envió menos de lo que debería.
+    red_baja: HashMap<u64, u32>,
+}
+
+/// Resultado de la prueba de conexión y equipo.
+#[derive(Default)]
+pub struct EstadoPrueba {
+    pub lineas: Vec<(obs_core::prueba::Nivel, String)>,
+    pub corriendo: bool,
 }
 
 impl Estudio {
@@ -287,6 +307,11 @@ impl Estudio {
             ultimo_minuto_log: 0,
             tics: 0,
             emergente: None,
+            form: None,
+            prueba: Arc::new(std::sync::Mutex::new(EstadoPrueba::default())),
+            prueba_twitch: None,
+            ultimo_aviso_equipo: None,
+            red_baja: HashMap::new(),
             ventana_activa: true,
             ultimo_dibujo: Instant::now(),
             perdidos_al_empezar: 0,
@@ -390,6 +415,23 @@ impl Estudio {
     fn pulso(&mut self, cx: &mut Context<Self>) {
         let mut redibujar = false;
         self.tics = self.tics.wrapping_add(1);
+        // Formularios: abrir el siguiente pedido; mientras hay uno, redibujar seguido (pruebas).
+        if self.form.is_none() {
+            if let Some(f) = formularios::siguiente(cx) {
+                self.form = Some(f);
+                cx.notify();
+            }
+        } else if self.tics.is_multiple_of(3) {
+            cx.notify();
+        }
+        // Prueba de conexión y equipo abierta: mostrar avances.
+        if self.emergente == Some(Emergente::Prueba) && self.tics.is_multiple_of(3) {
+            cx.notify();
+        }
+        if self.tics.is_multiple_of(10) {
+            self.vigilar_equipo();
+            self.seguir_prueba_twitch(cx);
+        }
         // Actualizador.
         // Actualizador: dos veces por segundo basta.
         if self.tics.is_multiple_of(5) {
@@ -527,7 +569,7 @@ impl Estudio {
                     Ok(l) if l.len() == 1 => self.agregar_pantalla(&l[0], cx),
                     Ok(l) if !l.is_empty() => {
                         let ops = l.iter().map(|p| p.nombre.clone()).collect();
-                        let rx = Sis::elegir(
+                        let rx = formularios::elegir(
                             "Agregar pantalla",
                             "¿Qué pantalla quieres capturar?",
                             ops,
@@ -558,7 +600,7 @@ impl Estudio {
                                 }
                             })
                             .collect();
-                        let rx = Sis::elegir(
+                        let rx = formularios::elegir(
                             "Agregar ventana",
                             "¿Qué ventana quieres capturar?",
                             ops,
@@ -591,7 +633,7 @@ impl Estudio {
                                 }
                             })
                             .collect();
-                        let rx = Sis::elegir(
+                        let rx = formularios::elegir(
                             "Invitado de Teams",
                             "¿Qué ventana de Teams? Elige la de la reunión.",
                             ops,
@@ -723,30 +765,10 @@ impl Estudio {
                 }
                 None
             }
-            Pendiente::PresetDestino(rx) => {
-                let r = recibir!(rx, Pendiente::PresetDestino(rx));
-                if let Some(i) = r {
-                    let (nombre, url, lienzo) = PRESETS[i];
-                    let nombre = nombre.split(" (").next().unwrap_or(nombre).to_string();
-                    let rx = Sis::pedir(
-                        "Nuevo destino",
-                        "La clave se guarda en el Llavero de macOS, nunca en archivos.",
-                        vec![
-                            Campo::texto("Nombre", &nombre, "Twitch"),
-                            Campo::texto("Servidor (URL)", url, "rtmp://servidor/app"),
-                            Campo::secreto("Clave de transmisión", ""),
-                        ],
-                        "Agregar",
-                    );
-                    self.pendientes
-                        .push(Pendiente::FormDestino(None, lienzo, rx));
-                }
-                None
-            }
-            Pendiente::FormDestino(id, lienzo, rx) => {
-                let r = recibir!(rx, Pendiente::FormDestino(id, lienzo, rx));
+            Pendiente::FormDestino(id, rx) => {
+                let r = recibir!(rx, Pendiente::FormDestino(id, rx));
                 if let Some(v) = r {
-                    self.guardar_destino(id, lienzo, &v, cx);
+                    self.guardar_destino(id, &v, cx);
                 }
                 None
             }
@@ -1053,6 +1075,8 @@ impl Estudio {
         let Some(m) = &self.motor else { return };
         let ahora = Instant::now();
         let mut vistos = Vec::new();
+        let mut lentos = Vec::new();
+        let a = &self.proyecto.ajustes;
         for (destino, stats) in m.destinos() {
             let id = destino.id;
             vistos.push(id);
@@ -1060,6 +1084,24 @@ impl Estudio {
             if let Some((b0, t0)) = self.bytes_previos.get(&id) {
                 let seg = ahora.duration_since(*t0).as_secs_f32().max(0.001);
                 let kbps = bytes.saturating_sub(*b0) as f32 * 8.0 / 1000.0 / seg;
+                // Salud de la red en vivo: 10 s seguidos enviando menos del 80 % de lo que sale
+                // del encoder = el internet no alcanza.
+                let esperado = match destino.lienzo {
+                    Lienzo::Horizontal => a.bitrate_kbps,
+                    Lienzo::Vertical => a.bitrate_vertical_kbps,
+                } + a.audio_kbps;
+                let baja = self.red_baja.entry(id).or_default();
+                if self.inicio_vivo.is_some()
+                    && stats.estado() == EstadoDestino::EnVivo
+                    && kbps < esperado as f32 * 0.8
+                {
+                    *baja += 1;
+                    if *baja == 10 {
+                        lentos.push((destino.nombre.clone(), kbps, esperado));
+                    }
+                } else {
+                    *baja = 0;
+                }
                 let v = self.velocidad.entry(id).or_default();
                 v.push_back(kbps);
                 while v.len() > MUESTRAS_RED {
@@ -1070,6 +1112,246 @@ impl Estudio {
         }
         self.bytes_previos.retain(|id, _| vistos.contains(id));
         self.velocidad.retain(|id, _| vistos.contains(id));
+        self.red_baja.retain(|id, _| vistos.contains(id));
+        if let Some((nombre, kbps, esperado)) = lentos.into_iter().next() {
+            let msg = format!(
+                "Tu internet no alcanza para «{nombre}»: salen {kbps:.0} de {esperado} kbps. Baja la calidad o cierra descargas."
+            );
+            log::warn!("{msg}");
+            self.avisar(msg);
+        }
+    }
+
+    // ---------- Formularios ----------
+
+    pub fn aceptar_form(&mut self, cx: &mut Context<Self>) {
+        if let Some(f) = self.form.as_mut() {
+            if f.aceptar(cx) {
+                self.form = None;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn cancelar_form(&mut self, cx: &mut Context<Self>) {
+        if let Some(f) = self.form.take() {
+            f.cancelar();
+        }
+        cx.notify();
+    }
+
+    // ---------- Prueba de conexión y equipo ----------
+
+    /// Prueba cada destino (ping y conexión RTMP sin salir al aire), calcula la subida que
+    /// hace falta y mira CPU, RAM y el video. Corre en segundo plano.
+    pub fn iniciar_prueba(&mut self, cx: &mut Context<Self>) {
+        use obs_core::prueba::{self as p, Nivel};
+        let estado = self.prueba.clone();
+        {
+            let Ok(mut g) = estado.lock() else { return };
+            if g.corriendo {
+                return;
+            }
+            g.lineas.clear();
+            g.corriendo = true;
+        }
+        let todos = self.proyecto.destinos.clone();
+        let activos: Vec<Destino> = todos.iter().filter(|d| d.activo).cloned().collect();
+        let destinos = if activos.is_empty() {
+            todos
+        } else {
+            activos.clone()
+        };
+        let ajustes = self.proyecto.ajustes.clone();
+        let necesario = p::subida_necesaria(&ajustes, &self.proyecto.destinos);
+        let uso = self.uso.clone();
+        let motor = self.motor.clone();
+        std::thread::spawn(move || {
+            let anotar = |n: Nivel, t: String| {
+                if let Ok(mut g) = estado.lock() {
+                    g.lineas.push((n, t));
+                }
+            };
+            if destinos.is_empty() {
+                anotar(
+                    Nivel::Justo,
+                    "No hay destinos: agrega uno para probar su servidor.".into(),
+                );
+            }
+            for d in &destinos {
+                match p::probar_destino(&d.url) {
+                    Ok(r) => {
+                        let v = p::evaluar_ping(&r.ping);
+                        anotar(
+                            v.nivel,
+                            format!("{}: el servidor responde. Ping {}", d.nombre, v.mensaje),
+                        );
+                    }
+                    Err(e) => anotar(Nivel::Insuficiente, format!("{}: {e}", d.nombre)),
+                }
+            }
+            if necesario > 0 {
+                anotar(
+                    Nivel::Bien,
+                    format!(
+                        "La transmisión necesita {:.1} Mbps de subida ({} destino{} activo{}). Para medir tu subida real usa «Medir subida con Twitch» o mira las Estadísticas en vivo.",
+                        necesario as f64 / 1000.0,
+                        activos.len(),
+                        if activos.len() == 1 { "" } else { "s" },
+                        if activos.len() == 1 { "" } else { "s" },
+                    ),
+                );
+            }
+            // Equipo: una muestra nueva de CPU y RAM, y cómo va el video en ese rato.
+            let perdidos0 = motor
+                .as_ref()
+                .map(|m| m.estado().frames_perdidos.load(Ordering::Relaxed))
+                .unwrap_or(0);
+            std::thread::sleep(Duration::from_millis(2500));
+            let mut e = uso.lock().map(|g| *g).unwrap_or_default();
+            if let Some(m) = &motor {
+                e.ms_frame = m.estado().ms_frame.load(Ordering::Relaxed);
+                e.fps = ajustes.fps;
+                e.frames_perdidos = m
+                    .estado()
+                    .frames_perdidos
+                    .load(Ordering::Relaxed)
+                    .saturating_sub(perdidos0);
+            }
+            for v in p::evaluar_equipo(&e) {
+                anotar(v.nivel, v.mensaje);
+            }
+            if let Ok(mut g) = estado.lock() {
+                g.corriendo = false;
+            }
+        });
+        cx.notify();
+    }
+
+    /// Mide la subida real transmitiendo 20 s a Twitch en modo prueba (no sale al aire).
+    pub fn iniciar_prueba_twitch(&mut self, cx: &mut Context<Self>) {
+        use obs_core::prueba::Nivel;
+        let Some(m) = self.motor.clone() else {
+            self.avisar("El video no está listo: no se puede medir la subida");
+            return;
+        };
+        if m.transmitiendo() || self.prueba_twitch.is_some() {
+            self.avisar("Detén la transmisión para medir la subida");
+            return;
+        }
+        let Some(d) = self
+            .proyecto
+            .destinos
+            .iter()
+            .find(|d| d.url.contains("twitch.tv"))
+            .cloned()
+        else {
+            self.avisar("Agrega un destino de Twitch para medir la subida");
+            return;
+        };
+        let Some(k) = Sis::leer_clave(d.id).filter(|k| !k.is_empty()) else {
+            self.avisar(format!("Falta la clave de «{}»", d.nombre));
+            return;
+        };
+        log::info!("Prueba de subida con Twitch (bandwidthtest)");
+        m.iniciar_transmision(vec![(d.clone(), format!("{k}?bandwidthtest=true"))]);
+        self.prueba_twitch = Some((d.id, Instant::now()));
+        if let Ok(mut g) = self.prueba.lock() {
+            g.corriendo = true;
+            g.lineas.push((
+                Nivel::Bien,
+                "Midiendo la subida con Twitch durante 20 s (modo prueba: no sale al aire)…".into(),
+            ));
+        }
+        cx.notify();
+    }
+
+    fn seguir_prueba_twitch(&mut self, cx: &mut Context<Self>) {
+        use obs_core::prueba::Nivel;
+        let Some((id, t)) = self.prueba_twitch else {
+            return;
+        };
+        if t.elapsed() < Duration::from_secs(20) {
+            return;
+        }
+        self.prueba_twitch = None;
+        let Some(m) = self.motor.clone() else { return };
+        let reconexiones = m
+            .destinos()
+            .iter()
+            .find(|(d, _)| d.id == id)
+            .map(|(_, s)| s.reconexiones.load(Ordering::Relaxed))
+            .unwrap_or(0);
+        m.detener_transmision();
+        let a = &self.proyecto.ajustes;
+        let lienzo = self
+            .proyecto
+            .destinos
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.lienzo)
+            .unwrap_or(Lienzo::Horizontal);
+        let esperado = match lienzo {
+            Lienzo::Horizontal => a.bitrate_kbps,
+            Lienzo::Vertical => a.bitrate_vertical_kbps,
+        } + a.audio_kbps;
+        // Promedio de los últimos 10 s (los primeros son el arranque).
+        let muestras: Vec<f32> = self
+            .velocidad
+            .get(&id)
+            .map(|v| v.iter().rev().take(10).copied().collect())
+            .unwrap_or_default();
+        let kbps = if muestras.is_empty() {
+            0.0
+        } else {
+            muestras.iter().sum::<f32>() / muestras.len() as f32
+        };
+        let r = kbps / esperado.max(1) as f32;
+        let (nivel, texto) = if kbps <= 0.0 {
+            (
+                Nivel::Insuficiente,
+                "No se pudo enviar nada a Twitch: revisa la clave y tu conexión.".to_string(),
+            )
+        } else if r >= 0.95 && reconexiones == 0 {
+            (
+                Nivel::Bien,
+                format!("Tu internet sostuvo {kbps:.0} kbps hacia Twitch sin problemas (la transmisión usa {esperado})."),
+            )
+        } else if r >= 0.8 {
+            (
+                Nivel::Justo,
+                format!("Salieron {kbps:.0} de {esperado} kbps: va justo. Baja el bitrate a unos {:.0} kbps para ir seguro.", kbps * 0.8),
+            )
+        } else {
+            (
+                Nivel::Insuficiente,
+                format!("Solo salieron {kbps:.0} de {esperado} kbps: tu subida no alcanza. Baja el bitrate a unos {:.0} kbps.", kbps * 0.8),
+            )
+        };
+        if let Ok(mut g) = self.prueba.lock() {
+            g.lineas.push((nivel, texto));
+            g.corriendo = false;
+        }
+        cx.notify();
+    }
+
+    /// En vivo: avisa si el equipo está sobrecargado (como mucho una vez por minuto).
+    fn vigilar_equipo(&mut self) {
+        if self.inicio_vivo.is_none() {
+            return;
+        }
+        if self
+            .ultimo_aviso_equipo
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
+        let e = self.uso.lock().map(|g| *g).unwrap_or_default();
+        if let Some(msg) = obs_core::prueba::aviso_sobrecarga(&e) {
+            log::warn!("{msg}");
+            self.avisar(msg);
+            self.ultimo_aviso_equipo = Some(Instant::now());
+        }
     }
 
     /// kbps del último segundo hacia un destino.
@@ -1175,7 +1457,7 @@ impl Estudio {
             return;
         }
         let ops = l.iter().map(|d| d.nombre.clone()).collect();
-        let rx = Sis::elegir(
+        let rx = formularios::elegir(
             "Agregar cámara",
             "¿Qué cámara quieres usar?",
             ops,
@@ -1191,7 +1473,7 @@ impl Estudio {
             return;
         }
         let ops = l.iter().map(|d| d.nombre.clone()).collect();
-        let rx = Sis::elegir("Micrófono", "¿Qué micrófono quieres usar?", ops, "Usar");
+        let rx = formularios::elegir("Micrófono", "¿Qué micrófono quieres usar?", ops, "Usar");
         self.pendientes.push(Pendiente::ElegirMicrofono(l, rx));
     }
 
@@ -1368,13 +1650,13 @@ impl Estudio {
 
     pub fn pedir_encuesta(&mut self) {
         let hex = |c: u32| format!("#{c:06X}");
-        let rx = Sis::pedir(
+        let rx = formularios::pedir(
             "Encuesta del chat",
-            "Escribe la pregunta y de 2 a 6 opciones separadas por |. El público vota escribiendo 1, 2, 3… (o el nombre de la opción) en el chat. Cuenta un voto por persona: si cambia de opinión, vale el último.",
+            "Escribe la pregunta y de 2 a 6 opciones. El público vota escribiendo 1, 2, 3… (o el nombre de la opción) en el chat. Cuenta un voto por persona: si cambia de opinión, vale el último.",
             vec![
                 Campo::texto("Pregunta", "", "¿Quién ganó el debate?"),
-                Campo::texto("Opciones (separadas por |)", "", "Candidato A | Candidato B | Empate"),
-                Campo::texto("Color (#RRGGBB)", &hex(0x0A3D91), "#0A3D91"),
+                Campo::lista("Opciones", "", "Candidato A", 2, 6),
+                Campo::color("Color", &hex(0x0A3D91)),
             ],
             "Empezar",
         );
@@ -1385,7 +1667,7 @@ impl Estudio {
         let opciones = encuesta::opciones(&v[1]);
         let pregunta = v[0].trim().to_string();
         if opciones.len() < 2 || pregunta.is_empty() {
-            self.avisar("La encuesta necesita una pregunta y al menos 2 opciones separadas por |");
+            self.avisar("La encuesta necesita una pregunta y al menos 2 opciones");
             self.refrescar(cx);
             return;
         }
@@ -1641,7 +1923,7 @@ impl Estudio {
             })
             .unwrap_or(("¡Hola!".into(), 64.0, 0xFFFF_FFFF, None));
         let hex = |c: u32| format!("#{:06X}", c >> 8);
-        let rx = Sis::pedir(
+        let rx = formularios::pedir(
             if id.is_some() {
                 "Editar texto"
             } else {
@@ -1655,7 +1937,7 @@ impl Estudio {
                     "¡Hola!",
                 ),
                 Campo::texto("Tamaño", &format!("{}", actual.1 as u32), "64"),
-                Campo::texto("Color", &hex(actual.2), "#FFFFFF"),
+                Campo::color("Color", &hex(actual.2)),
                 Campo::texto("Fondo", &actual.3.map(hex).unwrap_or_default(), "#000000"),
             ],
             if id.is_some() { "Guardar" } else { "Agregar" },
@@ -1755,13 +2037,11 @@ impl Estudio {
                 };
                 (
                     "Zócalo (nombre y cargo)",
-                    format!(
-                        "La franja con el nombre del invitado o del candidato. Colores: {colores}."
-                    ),
+                    "La franja con el nombre del invitado o del candidato.".to_string(),
                     vec![
                         Campo::texto("Nombre", &n, "María López"),
                         Campo::texto("Cargo o descripción", &c, "Senadora · Partido X"),
-                        Campo::texto("Color (#RRGGBB)", &hex(col), "#C8102E"),
+                        Campo::color("Color", &hex(col)),
                     ],
                 )
             }
@@ -1775,19 +2055,19 @@ impl Estudio {
                     }) => (titulo, texto, color, velocidad),
                     _ => (
                         "Última hora".into(),
-                        "Escribe aquí tus titulares | Sepáralos con una barra vertical".into(),
+                        "Escribe aquí tu primer titular | Agrega más con «+ Agregar»".into(),
                         0xC8102E,
                         120,
                     ),
                 };
                 (
                     "Cintillo de noticias",
-                    format!("Los titulares pasan de derecha a izquierda en la parte de abajo. Separa cada titular con |. Colores: {colores}."),
+                    "Los titulares pasan de derecha a izquierda en la parte de abajo. Agrega un titular por fila.".to_string(),
                     vec![
                         Campo::texto("Etiqueta", &t, "Última hora"),
-                        Campo::texto("Titulares (separados por |)", &x, "Titular 1 | Titular 2"),
-                        Campo::texto("Color (#RRGGBB)", &hex(col), "#C8102E"),
-                        Campo::texto("Velocidad (40 lenta · 120 normal · 250 rápida)", &v.to_string(), "120"),
+                        Campo::lista("Titulares", &x, "Titular", 1, 20),
+                        Campo::color("Color", &hex(col)),
+                        Campo::numero("Velocidad", v as i64, 20, 600, 20).ayuda("40 lenta · 120 normal · 250 rápida"),
                     ],
                 )
             }
@@ -1803,11 +2083,11 @@ impl Estudio {
                 };
                 (
                     "Temporizador de debate",
-                    format!("Cuenta regresiva para cada intervención. Se pone amarilla en los últimos 10 segundos y roja al pasarse. Agrega uno por candidato. Colores: {colores}."),
+                    "Cuenta regresiva para cada intervención. Se pone amarilla en los últimos 10 segundos y roja al pasarse. Agrega uno por candidato.".to_string(),
                     vec![
                         Campo::texto("Etiqueta (vacía = solo el tiempo)", &e, "Candidato A"),
                         Campo::texto("Tiempo (minutos o m:ss)", &format!("{}:{:02}", s / 60, s % 60), "2:00"),
-                        Campo::texto("Color (#RRGGBB)", &hex(col), "#0A3D91"),
+                        Campo::color("Color", &hex(col)),
                     ],
                 )
             }
@@ -1817,16 +2097,16 @@ impl Estudio {
                     _ => (ModoReloj::Hora12, 0xC8102E),
                 };
                 let formato = match modo {
-                    ModoReloj::Hora12 => "12",
-                    ModoReloj::Hora24 => "24",
-                    ModoReloj::EnVivo => "vivo",
+                    ModoReloj::Hora12 => "12 h (3:45 p. m.)",
+                    ModoReloj::Hora24 => "24 h (15:45)",
+                    ModoReloj::EnVivo => "En vivo (tiempo transmitiendo)",
                 };
                 (
                     "Reloj",
-                    format!("Formato: «12» (3:45 p. m.), «24» (15:45) o «vivo» (cuánto llevas transmitiendo; corre solo mientras transmites). Colores: {colores}."),
+                    "«En vivo» muestra cuánto llevas transmitiendo (corre solo mientras transmites).".to_string(),
                     vec![
-                        Campo::texto("Formato (12, 24 o vivo)", formato, "12"),
-                        Campo::texto("Color (#RRGGBB)", &hex(col), "#C8102E"),
+                        Campo::opciones("Formato", &["12 h (3:45 p. m.)", "24 h (15:45)", "En vivo (tiempo transmitiendo)"], formato),
+                        Campo::color("Color", &hex(col)),
                     ],
                 )
             }
@@ -1906,17 +2186,22 @@ impl Estudio {
                     .unwrap_or_default();
                 (
                     "Pantalla de espera",
-                    format!("Crea la escena «Empezamos pronto» con una cuenta regresiva a pantalla completa. La cuenta arranca sola al entrar a esa escena y, al llegar a cero, pasa a la escena que indiques. Colores: {colores}."),
+                    "Crea la escena «Empezamos pronto» con una cuenta regresiva a pantalla completa. La cuenta arranca sola al entrar a esa escena y, al llegar a cero, pasa a la escena que elijas.".to_string(),
                     vec![
                         Campo::texto("Título", &ti, "Empezamos en"),
                         Campo::texto("Tiempo (minutos o m:ss)", &format!("{}:{:02}", s / 60, s % 60), "5:00"),
-                        Campo::texto("Color (#RRGGBB)", &hex(col), "#C8102E"),
-                        Campo::texto("Al terminar, pasar a la escena (vacía = quedarse)", &sig, "Escena 1"),
+                        Campo::color("Color", &hex(col)),
+                        {
+                            let mut ops: Vec<&str> = vec!["Quedarse aquí"];
+                            ops.extend(self.proyecto.escenas.iter().map(|e| e.nombre.as_str()));
+                            let actual = if sig.is_empty() { "Quedarse aquí" } else { sig.as_str() };
+                            Campo::opciones("Al terminar, pasar a", &ops, actual)
+                        },
                     ],
                 )
             }
         };
-        let rx = Sis::pedir(
+        let rx = formularios::pedir(
             titulo,
             &info,
             campos,
@@ -1941,10 +2226,13 @@ impl Estudio {
             return;
         }
         if g == Grafico::Reloj {
-            let modo = match v[0].trim().to_lowercase().as_str() {
-                "24" => ModoReloj::Hora24,
-                x if x.contains("viv") => ModoReloj::EnVivo,
-                _ => ModoReloj::Hora12,
+            let x = v[0].trim().to_lowercase();
+            let modo = if x.starts_with("24") {
+                ModoReloj::Hora24
+            } else if x.contains("viv") {
+                ModoReloj::EnVivo
+            } else {
+                ModoReloj::Hora12
             };
             let color = parse_color(&v[1]).map(|c| c >> 8).unwrap_or(0xC8102E);
             if let Some(i) = id {
@@ -2220,7 +2508,11 @@ impl Estudio {
     fn aplicar_cuenta(&mut self, id: Option<u64>, v: &[String], cx: &mut Context<Self>) {
         let segundos = leer_tiempo(&v[1]).unwrap_or(300).clamp(5, 99 * 60);
         let color = parse_color(&v[2]).map(|c| c >> 8).unwrap_or(0xC8102E);
-        let buscada = v[3].trim().to_lowercase();
+        let buscada = if v[3] == "Quedarse aquí" {
+            String::new()
+        } else {
+            v[3].trim().to_lowercase()
+        };
         let despues = self
             .proyecto
             .escenas
@@ -2417,7 +2709,7 @@ impl Estudio {
     }
 
     pub fn pedir_chat(&mut self) {
-        let rx = Sis::pedir(
+        let rx = formularios::pedir(
             "Agregar chat",
             "Pega el link de tu directo de YouTube (o de YouTube Studio) o el de tu canal de Twitch. El chat aparece como la ventana de chat, con su fondo oscuro.",
             vec![Campo::texto("Link del directo o canal", "", "https://www.youtube.com/watch?v=…")],
@@ -2504,7 +2796,7 @@ impl Estudio {
                 _ => None,
             })
             .unwrap_or((String::new(), 800, 600));
-        let rx = Sis::pedir(
+        let rx = formularios::pedir(
             if id.is_some() {
                 "Editar navegador"
             } else {
@@ -2625,7 +2917,7 @@ impl Estudio {
             .find(|c| c.id == id)
             .map(|c| c.nombre.clone())
             .unwrap_or_default();
-        let rx = Sis::pedir(
+        let rx = formularios::pedir(
             "Renombrar fuente",
             "",
             vec![Campo::texto("Nombre", &nombre, "")],
@@ -2641,7 +2933,7 @@ impl Estudio {
             .get(i)
             .map(|e| e.nombre.clone())
             .unwrap_or_default();
-        let rx = Sis::pedir(
+        let rx = formularios::pedir(
             "Renombrar escena",
             "",
             vec![Campo::texto("Nombre", &nombre, "")],
@@ -2661,7 +2953,7 @@ impl Estudio {
             .get(i)
             .map(|e| e.nombre.clone())
             .unwrap_or_default();
-        let rx = Sis::confirmar(
+        let rx = formularios::confirmar(
             &format!("¿Borrar «{nombre}»?"),
             "Se borran también sus fuentes.",
             "Borrar",
@@ -2672,37 +2964,86 @@ impl Estudio {
     // ---------- Destinos ----------
 
     pub fn pedir_destino_nuevo(&mut self) {
-        let ops = PRESETS.iter().map(|p| p.0.to_string()).collect();
-        let rx = Sis::elegir(
-            "Nuevo destino",
-            "¿A dónde quieres transmitir?",
-            ops,
-            "Siguiente",
-        );
-        self.pendientes.push(Pendiente::PresetDestino(rx));
+        self.formulario_destino(None);
     }
 
     pub fn pedir_editar_destino(&mut self, id: u64) {
-        let Some(d) = self.proyecto.destinos.iter().find(|d| d.id == id).cloned() else {
-            return;
+        self.formulario_destino(Some(id));
+    }
+
+    /// Formulario de destino: plataforma (rellena nombre, servidor y lienzo), clave oculta,
+    /// lienzo, si se usa al transmitir y prueba de conexión.
+    fn formulario_destino(&mut self, id: Option<u64>) {
+        let d = id.and_then(|id| self.proyecto.destinos.iter().find(|d| d.id == id).cloned());
+        let nombre_preset = |p: &str| p.split(" (").next().unwrap_or(p).to_string();
+        // Una opción por preset, en el mismo orden (los rellenos van por posición).
+        let plataformas: Vec<&str> = PRESETS.iter().map(|p| p.0).collect();
+        let lienzo_txt = |l: Lienzo| match l {
+            Lienzo::Horizontal => "Horizontal (16:9)",
+            Lienzo::Vertical => "Vertical (9:16)",
         };
-        let tiene = Sis::leer_clave(id).is_some();
-        let rx = Sis::pedir(
-            &format!("Editar {}", d.nombre),
-            if tiene {
-                "Deja la clave vacía para mantener la actual."
+        // Al editar: la plataforma que coincide con su servidor y su lienzo.
+        let plataforma = match &d {
+            Some(d) => PRESETS
+                .iter()
+                .find(|p| !p.1.is_empty() && p.1 == d.url && p.2 == d.lienzo)
+                .or_else(|| PRESETS.iter().find(|p| p.1.is_empty() && p.2 == d.lienzo))
+                .map(|p| p.0)
+                .unwrap_or(PRESETS[0].0),
+            None => PRESETS[0].0,
+        };
+        let (nombre, url, lienzo, activo) = match &d {
+            Some(d) => (d.nombre.clone(), d.url.clone(), d.lienzo, d.activo),
+            None => (
+                nombre_preset(PRESETS[0].0),
+                PRESETS[0].1.to_string(),
+                PRESETS[0].2,
+                true,
+            ),
+        };
+        let tiene_clave = id.map(|i| Sis::leer_clave(i).is_some()).unwrap_or(false);
+        let campos = vec![
+            Campo::opciones("Plataforma", &plataformas, plataforma)
+                .rellena(1, PRESETS.iter().map(|p| nombre_preset(p.0)).collect())
+                .rellena(2, PRESETS.iter().map(|p| p.1.to_string()).collect())
+                .rellena(
+                    4,
+                    PRESETS
+                        .iter()
+                        .map(|p| lienzo_txt(p.2).to_string())
+                        .collect(),
+                ),
+            Campo::texto("Nombre", &nombre, "Mi canal"),
+            Campo::texto("Servidor (URL)", &url, "rtmp://servidor/app").ayuda(
+                "Lo da la plataforma junto a la clave (en Twitch y YouTube ya viene puesto).",
+            ),
+            Campo::secreto("Clave de transmisión", "").ayuda(if tiene_clave {
+                "Déjala vacía para mantener la que ya tienes guardada."
+            } else if cfg!(windows) {
+                "Se guarda en el Administrador de credenciales de Windows, nunca en archivos."
             } else {
-                "Falta la clave de transmisión."
-            },
-            vec![
-                Campo::texto("Nombre", &d.nombre, ""),
-                Campo::texto("Servidor (URL)", &d.url, "rtmp://servidor/app"),
-                Campo::secreto("Clave de transmisión", ""),
-            ],
-            "Guardar",
+                "Se guarda en el Llavero de macOS, nunca en archivos."
+            }),
+            Campo::opciones(
+                "Lienzo",
+                &["Horizontal (16:9)", "Vertical (9:16)"],
+                lienzo_txt(lienzo),
+            )
+            .ayuda("Vertical para TikTok, Shorts y Reels."),
+            Campo::interruptor("Usar al transmitir", activo),
+            Campo::probar_rtmp(2),
+        ];
+        let titulo = match &d {
+            Some(d) => format!("Editar {}", d.nombre),
+            None => "Nuevo destino".to_string(),
+        };
+        let rx = formularios::pedir(
+            &titulo,
+            "¿A dónde quieres transmitir?",
+            campos,
+            if id.is_some() { "Guardar" } else { "Agregar" },
         );
-        self.pendientes
-            .push(Pendiente::FormDestino(Some(id), d.lienzo, rx));
+        self.pendientes.push(Pendiente::FormDestino(id, rx));
     }
 
     pub fn pedir_borrar_destino(&mut self, id: u64) {
@@ -2713,7 +3054,7 @@ impl Estudio {
             .find(|d| d.id == id)
             .map(|d| d.nombre.clone())
             .unwrap_or_default();
-        let rx = Sis::confirmar(
+        let rx = formularios::confirmar(
             &format!("¿Borrar el destino «{nombre}»?"),
             "También se borra su clave del Llavero.",
             "Borrar",
@@ -2721,16 +3062,17 @@ impl Estudio {
         self.pendientes.push(Pendiente::BorrarDestino(id, rx));
     }
 
-    fn guardar_destino(
-        &mut self,
-        id: Option<u64>,
-        lienzo: Lienzo,
-        v: &[String],
-        cx: &mut Context<Self>,
-    ) {
-        let nombre = v[0].trim().to_string();
-        let url = v[1].trim().to_string();
-        let clave = v[2].trim().to_string();
+    /// `v`: plataforma, nombre, servidor, clave, lienzo, usar al transmitir (y la prueba).
+    fn guardar_destino(&mut self, id: Option<u64>, v: &[String], cx: &mut Context<Self>) {
+        let nombre = v[1].trim().to_string();
+        let url = v[2].trim().to_string();
+        let clave = v[3].trim().to_string();
+        let lienzo = if v[4].starts_with("Vertical") {
+            Lienzo::Vertical
+        } else {
+            Lienzo::Horizontal
+        };
+        let activo = v[5] == "1";
         if let Err(e) = obs_core::rtmp::UrlRtmp::parse(&url) {
             self.avisar(format!("URL inválida: {e}"));
             return;
@@ -2744,6 +3086,11 @@ impl Estudio {
                         nombre
                     };
                     d.url = url;
+                    d.lienzo = lienzo;
+                    d.activo = activo;
+                }
+                if lienzo == Lienzo::Vertical {
+                    self.proyecto.ajustes.vertical_activo = true;
                 }
                 id
             }
@@ -2758,7 +3105,7 @@ impl Estudio {
                     },
                     url,
                     lienzo,
-                    activo: true,
+                    activo,
                 });
                 if lienzo == Lienzo::Vertical {
                     self.proyecto.ajustes.vertical_activo = true;
@@ -3268,33 +3615,38 @@ pub const CALIDADES: &[(&str, u32, u32, u32, u32)] = &[
     ),
 ];
 
-/// Mide CPU y memoria de esta app con `ps` en segundo plano (no toca el hilo de la interfaz).
-fn medir_uso() -> Arc<std::sync::Mutex<(f32, u64)>> {
-    let uso = Arc::new(std::sync::Mutex::new((0.0f32, 0u64)));
+/// Mide CPU y RAM del equipo y de esta app cada 2 s, en segundo plano (macOS y Windows).
+fn medir_uso() -> Arc<std::sync::Mutex<Equipo>> {
+    use sysinfo::{ProcessesToUpdate, System};
+    let uso = Arc::new(std::sync::Mutex::new(Equipo::default()));
     let u = uso.clone();
-    let pid = std::process::id().to_string();
     std::thread::Builder::new()
         .name("uso".into())
-        .spawn(move || loop {
-            if Arc::strong_count(&u) == 1 {
-                break;
-            }
-            if let Ok(o) = std::process::Command::new("ps")
-                .args(["-o", "%cpu=,rss=", "-p", &pid])
-                .output()
-            {
-                let t = String::from_utf8_lossy(&o.stdout);
-                let mut it = t.split_whitespace();
-                let cpu = it
-                    .next()
-                    .and_then(|x| x.replace(',', ".").parse::<f32>().ok())
-                    .unwrap_or(0.0);
-                let kb = it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-                if let Ok(mut g) = u.lock() {
-                    *g = (cpu, kb / 1024);
+        .spawn(move || {
+            let mut sys = System::new();
+            let pid = sysinfo::get_current_pid().ok();
+            // Núcleos: la CPU de la app viene en "100 % = un núcleo".
+            loop {
+                if Arc::strong_count(&u) == 1 {
+                    break;
                 }
+                sys.refresh_cpu_usage();
+                sys.refresh_memory();
+                if let Some(p) = pid {
+                    sys.refresh_processes(ProcessesToUpdate::Some(&[p]), true);
+                }
+                let proceso = pid.and_then(|p| sys.process(p));
+                if let Ok(mut g) = u.lock() {
+                    g.cpu_total = sys.global_cpu_usage();
+                    g.ram_total_mb = sys.total_memory() / (1 << 20);
+                    g.ram_libre_mb = sys.available_memory() / (1 << 20);
+                    if let Some(p) = proceso {
+                        g.cpu_app = p.cpu_usage();
+                        g.ram_app_mb = p.memory() / (1 << 20);
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(2));
             }
-            std::thread::sleep(Duration::from_secs(5));
         })
         .ok();
     uso

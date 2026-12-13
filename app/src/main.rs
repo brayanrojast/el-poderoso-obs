@@ -4,6 +4,8 @@
 
 mod almacen;
 mod diagnostico;
+mod entrada;
+mod formularios;
 mod iconos;
 mod logs;
 mod menu;
@@ -62,6 +64,8 @@ fn main() {
                 .expect("no se pudo abrir la ventana");
 
             menu::instalar(cx, ventana);
+            entrada::atajos(cx);
+            formularios::atajos(cx);
 
             // Al cerrar: detener salidas (la grabación queda cerrada bien) y aplicar la actualización descargada.
             let al_salir = actualizador.clone();
