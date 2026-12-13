@@ -114,15 +114,7 @@ pub struct Navegador {
     alto: u32,
 }
 
-/// Solo el dominio, para los logs: las URLs de alertas y chat llevan tokens privados.
-pub fn dominio(url: &str) -> String {
-    let sin_esquema = url.split("://").nth(1).unwrap_or(url);
-    sin_esquema
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .to_string()
-}
+pub use obs_core::escenario::dominio;
 
 impl Navegador {
     /// `css`: estilos que se agregan a la página al cargar (vacío = ninguno).

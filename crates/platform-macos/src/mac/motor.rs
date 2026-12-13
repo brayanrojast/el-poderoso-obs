@@ -7,16 +7,18 @@ use super::encoder_video::EncoderVideo;
 use super::entrada_audio::EntradaAudio;
 use super::gpu::Gpu;
 use super::graficos;
-use super::navegador::{self, BuzonChat, Navegador};
+use super::navegador::{BuzonChat, Navegador};
 use super::pantalla::Captura;
 use super::presentacion::Presentacion;
 use super::ranura::Ranura;
 use super::texturas::{self, ImagenCpu};
 use super::video::{AccionVideo, EstadoVideo, Video};
 use obs_core::clock::{Reloj, RitmoFijo};
+use obs_core::escenario::{claves_del_proyecto, CapasLienzo, Escenario, EstadoReloj};
+pub use obs_core::escenario::{vertical, AccionReloj, ClaveFuente};
 use obs_core::media::Paquete;
 use obs_core::proyecto::{
-    Ajustes, Destino, Filtros, Forma, Fuente, Lienzo, ModoReloj, Proyecto, Rect, Transicion,
+    Ajustes, Destino, Filtros, Forma, Fuente, Lienzo, ModoReloj, Proyecto, Transicion,
 };
 use obs_core::publisher::{self, Estadisticas, ParametrosDestino};
 use obs_core::recorder::{self, EstadoGrabacion};
@@ -27,126 +29,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
-/// Identidad de una fuente: dos capas con la misma clave comparten la captura.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum ClaveFuente {
-    Pantalla(u32),
-    Ventana(u32),
-    Camara(String),
-    Imagen(String),
-    Texto {
-        texto: String,
-        tamano: u32,
-        color: u32,
-        fondo: Option<u32>,
-    },
-    Navegador(UrlPrivada, u32, u32, String),
-    Presentacion(String),
-    Zocalo(String, String, u32),
-    Cintillo(String, String, u32, u32),
-    Temporizador(u64, String, u32, u32),
-    Cuenta(u64, String, u32, u32),
-    Video(String),
-    Comentario(String, String, Option<String>, u32),
-    Encuesta(u64, String, Vec<String>, u32),
-    Reloj(ModoReloj, u32),
-    Subtitulos,
-    /// Título, nota, filas (nombre, valor en bits, color) y si son porcentajes.
-    Resultados(String, String, Vec<(String, u64, u32)>, bool),
-}
-
-/// URL que no se muestra completa en los logs (lleva tokens de alertas o chat).
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct UrlPrivada(pub String);
-
-impl std::fmt::Debug for UrlPrivada {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}/…", navegador::dominio(&self.0))
-    }
-}
-
-impl ClaveFuente {
-    pub fn de(f: &Fuente) -> ClaveFuente {
-        match f {
-            Fuente::Pantalla { display_id, .. } => ClaveFuente::Pantalla(*display_id),
-            Fuente::Ventana { window_id, .. } => ClaveFuente::Ventana(*window_id),
-            Fuente::Camara { device_id, .. } => ClaveFuente::Camara(device_id.clone()),
-            Fuente::Imagen { ruta } => ClaveFuente::Imagen(ruta.clone()),
-            Fuente::Texto {
-                texto,
-                tamano,
-                color,
-                fondo,
-            } => ClaveFuente::Texto {
-                texto: texto.clone(),
-                tamano: (*tamano * 10.0) as u32,
-                color: *color,
-                fondo: *fondo,
-            },
-            Fuente::Navegador {
-                url,
-                ancho,
-                alto,
-                css,
-            } => ClaveFuente::Navegador(UrlPrivada(url.clone()), *ancho, *alto, css.clone()),
-            Fuente::Presentacion { ruta, .. } => ClaveFuente::Presentacion(ruta.clone()),
-            Fuente::Zocalo {
-                nombre,
-                cargo,
-                color,
-            } => ClaveFuente::Zocalo(nombre.clone(), cargo.clone(), *color),
-            Fuente::Cintillo {
-                titulo,
-                texto,
-                color,
-                velocidad,
-            } => ClaveFuente::Cintillo(titulo.clone(), texto.clone(), *color, *velocidad),
-            Fuente::Temporizador {
-                id,
-                etiqueta,
-                segundos,
-                color,
-            } => ClaveFuente::Temporizador(*id, etiqueta.clone(), *segundos, *color),
-            Fuente::Cuenta {
-                id,
-                titulo,
-                segundos,
-                color,
-                ..
-            } => ClaveFuente::Cuenta(*id, titulo.clone(), *segundos, *color),
-            Fuente::Video { ruta } => ClaveFuente::Video(ruta.clone()),
-            Fuente::Subtitulos {} => ClaveFuente::Subtitulos,
-            Fuente::Resultados {
-                titulo,
-                nota,
-                filas,
-                en_porcentaje,
-            } => ClaveFuente::Resultados(
-                titulo.clone(),
-                nota.clone(),
-                filas
-                    .iter()
-                    .map(|f| (f.nombre.clone(), f.valor.to_bits(), f.color))
-                    .collect(),
-                *en_porcentaje,
-            ),
-            Fuente::Reloj { modo, color } => ClaveFuente::Reloj(*modo, *color),
-            Fuente::Comentario {
-                autor,
-                texto,
-                monto,
-                color,
-            } => ClaveFuente::Comentario(autor.clone(), texto.clone(), monto.clone(), *color),
-            Fuente::Encuesta {
-                id,
-                pregunta,
-                opciones,
-                color,
-            } => ClaveFuente::Encuesta(*id, pregunta.clone(), opciones.clone(), *color),
-        }
-    }
-}
 
 enum Viva {
     Captura(Captura),
@@ -242,43 +124,6 @@ struct CuentaViva {
     texto: Mutex<Option<(String, Arc<ImagenCpu>)>>,
 }
 
-/// Estado de un temporizador de debate.
-#[derive(Clone, Copy)]
-struct EstadoReloj {
-    duracion_ms: i64,
-    /// Tiempo restante al pausar (o al iniciar el tramo en curso).
-    restante_ms: i64,
-    desde: Option<std::time::Instant>,
-}
-
-impl EstadoReloj {
-    fn nuevo(segundos: u32) -> EstadoReloj {
-        let ms = segundos as i64 * 1000;
-        EstadoReloj {
-            duracion_ms: ms,
-            restante_ms: ms,
-            desde: None,
-        }
-    }
-
-    fn restante(&self) -> i64 {
-        self.restante_ms
-            - self
-                .desde
-                .map(|d| d.elapsed().as_millis() as i64)
-                .unwrap_or(0)
-    }
-}
-
-/// Qué hacer con un temporizador.
-pub enum AccionReloj {
-    /// Iniciar o pausar.
-    Alternar,
-    Reiniciar,
-    /// Sumar (o restar) segundos.
-    Sumar(i64),
-}
-
 /// Cuadro de una animación según el tiempo (en bucle).
 fn cuadro(
     cuadros: &[(Arc<ImagenCpu>, f32)],
@@ -329,7 +174,7 @@ impl Fuentes {
         self.relojes
             .get(&id)
             .filter(|r| r.duracion_ms == segundos as i64 * 1000)
-            .map(|r| r.restante())
+            .map(|r| r.restante(std::time::Instant::now()))
             .unwrap_or(segundos as i64 * 1000)
     }
 
@@ -494,9 +339,6 @@ impl Fuentes {
     }
 }
 
-/// Capa lista para un lienzo: fuente, posición, filtros y opacidad.
-type CapasLienzo = Vec<(ClaveFuente, Rect, Filtros, f32, u32)>;
-
 /// El cuadro actual del stinger cubriendo todo el lienzo (recorta lo que sobra, sin estirar).
 fn stinger_encima(g: &Fuentes, activo: bool, aspecto_lienzo: f32) -> Option<CapaDibujo> {
     if !activo {
@@ -577,84 +419,6 @@ fn croma_de(f: &Filtros) -> ParamCroma {
         similitud: f.croma_similitud.clamp(0.0, 1.0),
         suavidad: f.croma_suavidad.clamp(0.0, 1.0),
         ..Default::default()
-    }
-}
-
-struct CapaRender {
-    clave: ClaveFuente,
-    horizontal: Rect,
-    vertical: Rect,
-    filtros: Filtros,
-    /// Página de una presentación (0 si no es una).
-    pagina: u32,
-}
-
-struct Escenario {
-    capas: Vec<CapaRender>,
-    /// Capas de la escena anterior mientras dura el fundido.
-    previas: Vec<CapaRender>,
-    escena_id: u64,
-    /// Inicio y duración (ms) del fundido en curso.
-    fundido: Option<(std::time::Instant, u32)>,
-    /// Stinger en curso: inicio, momento del cambio de escena y duración (ms).
-    stinger: Option<(std::time::Instant, u32, u32)>,
-    ajustes: Ajustes,
-}
-
-impl Escenario {
-    /// Avanza el fundido y devuelve las capas de un lienzo con su opacidad.
-    /// El tercer valor dice si hay que dibujar el stinger encima.
-    fn capas_de(&mut self) -> (CapasLienzo, CapasLienzo, bool) {
-        if let Some((inicio, corte, dur)) = self.stinger {
-            let ms = inicio.elapsed().as_millis() as u32;
-            if ms >= dur.max(corte) {
-                self.stinger = None;
-                self.previas.clear();
-            } else {
-                // Antes del corte se ve la escena anterior; después, la nueva. El stinger tapa el cambio.
-                if ms >= corte {
-                    self.previas.clear();
-                }
-                let fuente = if ms < corte {
-                    &self.previas
-                } else {
-                    &self.capas
-                };
-                let lista = |vertical: bool| -> CapasLienzo {
-                    fuente
-                        .iter()
-                        .map(|c| {
-                            let r = if vertical { c.vertical } else { c.horizontal };
-                            (c.clave.clone(), r, c.filtros, 1.0, c.pagina)
-                        })
-                        .collect()
-                };
-                return (lista(false), lista(true), true);
-            }
-        }
-        let t = match self.fundido {
-            Some((inicio, ms)) => inicio.elapsed().as_secs_f32() * 1000.0 / ms.max(1) as f32,
-            None => 1.0,
-        };
-        if t >= 1.0 {
-            self.fundido = None;
-            self.previas.clear();
-        }
-        let t = t.clamp(0.0, 1.0);
-        // La escena nueva aparece encima; la anterior se va en el último tramo.
-        let op_previa = ((1.0 - t) / 0.3).min(1.0);
-        let lista = |vertical: bool| -> CapasLienzo {
-            self.previas
-                .iter()
-                .map(|c| (c, op_previa))
-                .chain(self.capas.iter().map(|c| (c, t)))
-                .map(|(c, op)| {
-                    let r = if vertical { c.vertical } else { c.horizontal };
-                    (c.clave.clone(), r, c.filtros, op, c.pagina)
-                })
-                .collect()
-        };
-        (lista(false), lista(true), false)
     }
 }
 
@@ -750,14 +514,7 @@ impl Motor {
             media: Some(entrada_media),
             ..Fuentes::default()
         }));
-        let escenario = Arc::new(Mutex::new(Escenario {
-            capas: vec![],
-            previas: vec![],
-            escena_id: 0,
-            fundido: None,
-            stinger: None,
-            ajustes: ajustes.clone(),
-        }));
+        let escenario = Arc::new(Mutex::new(Escenario::nuevo(ajustes.clone())));
         let encoders = Arc::new(Mutex::new(Encoders { h: None, v: None }));
         let preview_h = Arc::new(Ranura::default());
         let preview_v = Arc::new(Ranura::default());
@@ -824,21 +581,10 @@ impl Motor {
         let Ok(mut g) = self.fuentes.lock() else {
             return;
         };
-        let r = g
-            .relojes
+        g.relojes
             .entry(id)
-            .or_insert_with(|| EstadoReloj::nuevo(segundos));
-        if r.duracion_ms != segundos as i64 * 1000 {
-            *r = EstadoReloj::nuevo(segundos);
-        }
-        match accion {
-            AccionReloj::Alternar => match r.desde.take() {
-                Some(d) => r.restante_ms -= d.elapsed().as_millis() as i64,
-                None => r.desde = Some(std::time::Instant::now()),
-            },
-            AccionReloj::Reiniciar => *r = EstadoReloj::nuevo(segundos),
-            AccionReloj::Sumar(s) => r.restante_ms += s * 1000,
-        }
+            .or_insert_with(|| EstadoReloj::nuevo(segundos))
+            .aplicar(segundos, accion, std::time::Instant::now());
     }
 
     /// Una vez por segundo: permiso y renovación del reconocimiento de voz de los subtítulos.
@@ -883,77 +629,19 @@ impl Motor {
                 g.relojes
                     .get(&id)
                     .filter(|r| r.duracion_ms == segundos as i64 * 1000)
-                    .map(|r| (r.restante(), r.desde.is_some()))
+                    .map(|r| (r.restante(std::time::Instant::now()), r.corriendo()))
             })
             .unwrap_or((segundos as i64 * 1000, false))
     }
 
     /// Sincroniza el motor con el proyecto (llamar tras cada cambio). No bloquea.
     pub fn actualizar(&self, p: &Proyecto) {
-        let mut claves: Vec<ClaveFuente> = Vec::new();
-        let mut vistas = HashSet::new();
-        for e in &p.escenas {
-            for c in &e.capas {
-                let k = ClaveFuente::de(&c.fuente);
-                if vistas.insert(k.clone()) {
-                    claves.push(k);
-                }
-            }
-        }
-        let capas = p
-            .escena()
-            .capas
-            .iter()
-            .filter(|c| c.visible)
-            .map(|c| CapaRender {
-                clave: ClaveFuente::de(&c.fuente),
-                horizontal: c.horizontal,
-                vertical: c.vertical,
-                filtros: c.filtros,
-                pagina: match &c.fuente {
-                    Fuente::Presentacion { pagina, .. } => *pagina,
-                    _ => 0,
-                },
-            })
-            .collect();
-        let escena_id = p.escena().id;
+        let claves = claves_del_proyecto(p);
         if let Ok(mut e) = self.escenario.lock() {
-            if e.escena_id != escena_id {
-                // Stinger: solo si el video está abierto y sin error (si no, fundido).
-                let stinger = if e.escena_id != 0 && p.ajustes.transicion == Transicion::Stinger {
-                    self.lanzar_stinger(p.ajustes.stinger_ruta.as_deref())
-                } else {
-                    None
-                };
-                let fundir = e.escena_id != 0
-                    && stinger.is_none()
-                    && matches!(
-                        p.ajustes.transicion,
-                        Transicion::Fundido | Transicion::Stinger
-                    )
-                    && p.ajustes.transicion_ms > 0;
-                e.stinger = None;
-                if let Some(dur) = stinger {
-                    // Si ya había una transición, lo que se ve ahora es la escena de antes.
-                    if e.fundido.take().is_none() || e.previas.is_empty() {
-                        e.previas = std::mem::take(&mut e.capas);
-                    }
-                    e.stinger = Some((
-                        std::time::Instant::now(),
-                        p.ajustes.stinger_corte_ms.min(dur),
-                        dur,
-                    ));
-                } else if fundir {
-                    e.previas = std::mem::take(&mut e.capas);
-                    e.fundido = Some((std::time::Instant::now(), p.ajustes.transicion_ms));
-                } else {
-                    e.previas.clear();
-                    e.fundido = None;
-                }
-                e.escena_id = escena_id;
-            }
-            e.capas = capas;
-            e.ajustes = p.ajustes.clone();
+            // Stinger: solo si el video está abierto y sin error (si no, fundido).
+            e.poner(p, std::time::Instant::now(), || {
+                self.lanzar_stinger(p.ajustes.stinger_ruta.as_deref())
+            });
         }
         let a = &p.ajustes;
         self.retraso_s.store(a.retraso_s, Ordering::Relaxed);
@@ -1284,13 +972,6 @@ impl Drop for Motor {
     }
 }
 
-/// Tamaño del lienzo vertical: el alto horizontal pasa a ser el ancho (1080×1920 para 1080p).
-pub fn vertical(a: &Ajustes) -> (u32, u32) {
-    let w = a.alto & !1;
-    let h = ((a.alto as u64 * 16 / 9) as u32) & !1;
-    (w, h)
-}
-
 fn hilo_fuentes(
     rx: mpsc::Receiver<Vec<ClaveFuente>>,
     fuentes: Arc<Mutex<Fuentes>>,
@@ -1509,7 +1190,7 @@ fn hilo_compositor(
     while !detener.load(Ordering::Relaxed) {
         let (ajustes, capas_h, capas_v, con_stinger): (Ajustes, CapasLienzo, CapasLienzo, bool) = {
             let mut e = escenario.lock().unwrap();
-            let (h, v, s) = e.capas_de();
+            let (h, v, s) = e.capas_de(std::time::Instant::now());
             (e.ajustes.clone(), h, v, s)
         };
         if ritmo.fps != ajustes.fps.max(1) {

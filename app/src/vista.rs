@@ -11,9 +11,10 @@ use gpui::{
     ClickEvent, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Rgba, SharedString, Stateful, StyleRefinement, Svg, WeakEntity, Window,
 };
+use obs_core::escenario::AccionReloj;
 use obs_core::proyecto::{Forma, Fuente, Lienzo, Tema as TemaProyecto};
 use obs_core::publisher::EstadoDestino;
-use platform_macos::{AccionReloj, AccionVideo};
+use platform_macos::AccionVideo;
 use std::sync::atomic::Ordering;
 
 const ALTO_DOCK: f32 = 300.;
@@ -1857,7 +1858,7 @@ impl Estudio {
             match lienzo {
                 Lienzo::Horizontal => ("Horizontal", format!("{}×{}", a.ancho, a.alto)),
                 Lienzo::Vertical => {
-                    let (w, h) = platform_macos::motor::vertical(a);
+                    let (w, h) = obs_core::escenario::vertical(a);
                     ("Vertical", format!("{w}×{h}"))
                 }
             }

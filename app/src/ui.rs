@@ -5,6 +5,7 @@ use crate::updater::{Actualizador, Estado as EstadoUpd};
 use gpui::{AppContext, Bounds, ClipboardItem, Context, Pixels, Point};
 use obs_core::chat::MensajeChat;
 use obs_core::encuesta::{self, Conteo};
+use obs_core::escenario::AccionReloj;
 use obs_core::historial::Historial;
 use obs_core::proyecto::{
     Destino, Esquina, Fuente, Lienzo, ModoReloj, Proyecto, Rect, Tema, Transicion,
@@ -14,7 +15,7 @@ use platform_macos::camara::{self, InfoDispositivo};
 use platform_macos::dialogos::{self, Campo};
 use platform_macos::pantalla::{self, InfoPantalla, InfoVentana};
 use platform_macos::permisos::{self, Permiso};
-use platform_macos::{llavero, AccionReloj, AccionVideo, EstadoVideo, Motor};
+use platform_macos::{llavero, AccionVideo, EstadoVideo, Motor};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -2540,7 +2541,7 @@ impl Estudio {
         let ancho = v[1].trim().parse::<u32>().unwrap_or(800).clamp(100, 3840);
         let alto = v[2].trim().parse::<u32>().unwrap_or(600).clamp(100, 2160);
         // El nombre visible es solo el dominio: la dirección completa puede llevar un token.
-        let nombre = platform_macos::navegador::dominio(&url);
+        let nombre = obs_core::escenario::dominio(&url);
         match id {
             Some(i) => {
                 if let Some(c) = self.proyecto.capa_mut(i) {
@@ -3356,7 +3357,7 @@ pub fn aspecto(p: &Proyecto, l: Lienzo) -> f32 {
     match l {
         Lienzo::Horizontal => a.ancho as f32 / a.alto.max(1) as f32,
         Lienzo::Vertical => {
-            let (w, h) = platform_macos::motor::vertical(a);
+            let (w, h) = obs_core::escenario::vertical(a);
             w as f32 / h.max(1) as f32
         }
     }
