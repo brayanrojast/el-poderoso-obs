@@ -76,9 +76,9 @@ struct Cintillo {
 
 impl Cintillo {
     fn nuevo(titulo: &str, texto: &str, color: u32, velocidad: u32) -> Result<Cintillo, String> {
-        let insignia = graficos::insignia(titulo, color)?;
+        let insignia = graficos::G.insignia(titulo, color)?;
         let visible = graficos::ANCHO_CINTILLO - insignia.ancho as f32;
-        let (tira, periodo) = graficos::tira(texto, visible)?;
+        let (tira, periodo) = graficos::G.tira(texto, visible)?;
         Ok(Cintillo {
             fondo: Arc::new(graficos::fondo_cintillo()),
             insignia: Arc::new(insignia),
@@ -175,7 +175,7 @@ impl Fuentes {
         let clave = graficos::formato_tiempo(ms.max(0));
         let mut g = c.texto.lock().ok()?;
         if g.as_ref().map(|x| x.0 != clave).unwrap_or(true) {
-            let img = graficos::cuenta(&c.titulo, ms, c.color).ok()?;
+            let img = graficos::G.cuenta(&c.titulo, ms, c.color).ok()?;
             *g = Some((clave, Arc::new(img)));
         }
         g.as_ref().map(|x| x.1.clone())
@@ -255,7 +255,7 @@ impl Fuentes {
                 let clave = format!("{etiqueta}{tiempo}");
                 let mut g = cache.lock().ok()?;
                 if g.as_ref().map(|c| c.0 != clave).unwrap_or(true) {
-                    let img = graficos::reloj(etiqueta, &tiempo, molde, rgb).ok()?;
+                    let img = graficos::G.reloj(etiqueta, &tiempo, molde, rgb).ok()?;
                     *g = Some((clave, Arc::new(img)));
                 }
                 g.as_ref().map(|c| OrigenCapa::Imagen(c.1.clone()))
@@ -267,7 +267,7 @@ impl Fuentes {
                 }
                 let mut g = cache.lock().ok()?;
                 if g.as_ref().map(|c| c.0 != texto).unwrap_or(true) {
-                    let img = graficos::subtitulos(&texto).ok()?;
+                    let img = graficos::G.subtitulos(&texto).ok()?;
                     *g = Some((texto, Arc::new(img)));
                 }
                 g.as_ref().map(|c| OrigenCapa::Imagen(c.1.clone()))
@@ -280,7 +280,9 @@ impl Fuentes {
                     .unwrap_or_else(|| vec![0; opciones.len()]);
                 let mut g = cache.lock().ok()?;
                 if g.as_ref().map(|c| c.0 != votos).unwrap_or(true) {
-                    let img = graficos::encuesta(pregunta, opciones, &votos, *color).ok()?;
+                    let img = graficos::G
+                        .encuesta(pregunta, opciones, &votos, *color)
+                        .ok()?;
                     *g = Some((votos, Arc::new(img)));
                 }
                 g.as_ref().map(|c| OrigenCapa::Imagen(c.1.clone()))
@@ -290,7 +292,7 @@ impl Fuentes {
                 let clave = format!("{}{}", graficos::formato_tiempo(ms), ms <= 10_000);
                 let mut g = cache.lock().ok()?;
                 if g.as_ref().map(|c| c.0 != clave).unwrap_or(true) {
-                    let img = graficos::temporizador(etiqueta, ms, *color).ok()?;
+                    let img = graficos::G.temporizador(etiqueta, ms, *color).ok()?;
                     *g = Some((clave, Arc::new(img)));
                 }
                 g.as_ref().map(|c| OrigenCapa::Imagen(c.1.clone()))
@@ -1006,14 +1008,15 @@ fn hilo_fuentes(
                 ClaveFuente::Presentacion(ruta) => {
                     Presentacion::abrir(ruta).map(Viva::Presentacion)
                 }
-                ClaveFuente::Zocalo(nombre, cargo, color) => {
-                    graficos::zocalo(nombre, cargo, *color).map(|i| Viva::Imagen(Arc::new(i)))
-                }
+                ClaveFuente::Zocalo(nombre, cargo, color) => graficos::G
+                    .zocalo(nombre, cargo, *color)
+                    .map(|i| Viva::Imagen(Arc::new(i))),
                 ClaveFuente::Cintillo(titulo, texto, color, velocidad) => {
                     Cintillo::nuevo(titulo, texto, *color, *velocidad).map(Viva::Cintillo)
                 }
-                ClaveFuente::Temporizador(id, etiqueta, segundos, color) => {
-                    graficos::temporizador(etiqueta, *segundos as i64 * 1000, *color).map(|i| {
+                ClaveFuente::Temporizador(id, etiqueta, segundos, color) => graficos::G
+                    .temporizador(etiqueta, *segundos as i64 * 1000, *color)
+                    .map(|i| {
                         Viva::Temporizador(
                             *id,
                             etiqueta.clone(),
@@ -1021,23 +1024,23 @@ fn hilo_fuentes(
                             *color,
                             Mutex::new(Some((String::new(), Arc::new(i)))),
                         )
-                    })
-                }
-                ClaveFuente::Comentario(autor, texto, monto, color) => {
-                    graficos::comentario(autor, texto, monto.as_deref(), *color)
-                        .map(|i| Viva::Imagen(Arc::new(i)))
-                }
+                    }),
+                ClaveFuente::Comentario(autor, texto, monto, color) => graficos::G
+                    .comentario(autor, texto, monto.as_deref(), *color)
+                    .map(|i| Viva::Imagen(Arc::new(i))),
                 ClaveFuente::Encuesta(id, pregunta, opciones, color) => {
                     let n = opciones.len();
-                    graficos::encuesta(pregunta, opciones, &vec![0; n], *color).map(|i| {
-                        Viva::Encuesta(
-                            *id,
-                            pregunta.clone(),
-                            opciones.clone(),
-                            *color,
-                            Mutex::new(Some((vec![0; n], Arc::new(i)))),
-                        )
-                    })
+                    graficos::G
+                        .encuesta(pregunta, opciones, &vec![0; n], *color)
+                        .map(|i| {
+                            Viva::Encuesta(
+                                *id,
+                                pregunta.clone(),
+                                opciones.clone(),
+                                *color,
+                                Mutex::new(Some((vec![0; n], Arc::new(i)))),
+                            )
+                        })
                 }
                 ClaveFuente::Subtitulos => Ok(Viva::Subtitulos(Mutex::new(None))),
                 ClaveFuente::Reloj(modo, color) => Ok(Viva::Reloj(*modo, *color, Mutex::new(None))),
@@ -1050,7 +1053,8 @@ fn hilo_fuentes(
                             color: *color,
                         })
                         .collect();
-                    graficos::resultados(titulo, nota, &filas, *en_porcentaje)
+                    graficos::G
+                        .resultados(titulo, nota, &filas, *en_porcentaje)
                         .map(|i| Viva::Imagen(Arc::new(i)))
                 }
                 ClaveFuente::Video(ruta) => {

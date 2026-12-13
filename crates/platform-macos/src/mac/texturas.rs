@@ -14,11 +14,7 @@ use objc2_core_text::{
 };
 use std::ptr;
 
-pub struct ImagenCpu {
-    pub ancho: usize,
-    pub alto: usize,
-    pub bgra: Vec<u8>,
-}
+pub use obs_core::graficos::ImagenCpu;
 
 /// BGRA premultiplicado (little-endian, alfa primero) = kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little.
 fn info_bgra() -> u32 {
