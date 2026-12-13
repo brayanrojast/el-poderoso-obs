@@ -5,6 +5,8 @@ pub use obs_platform::*;
 
 #[cfg(target_os = "macos")]
 pub use platform_macos::{Mac as Sis, Motor, Ranura as Vista};
+#[cfg(windows)]
+pub use platform_windows::{Motor, Vista, Windows as Sis};
 
 // El motor y la vista son los que el sistema declara en la interfaz común.
 const _: fn() = || {
@@ -23,4 +25,10 @@ pub fn cuadro(v: &Vista) -> Option<gpui::AnyElement> {
     let cv =
         unsafe { core_video::pixel_buffer::CVPixelBuffer::wrap_under_get_rule(pb.como_ptr() as _) };
     Some(gpui::surface(cv).absolute().size_full().into_any_element())
+}
+
+/// En Windows la vista previa llega con la composición en Direct3D 11.
+#[cfg(windows)]
+pub fn cuadro(_v: &Vista) -> Option<gpui::AnyElement> {
+    None
 }

@@ -1,0 +1,13 @@
+[package]
+name = "platform-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+obs-core.workspace = true
+obs-platform.workspace = true
+log = "0.4"
+# Claves de transmisión en el Administrador de credenciales de Windows.
+keyring = { version = "3", features = ["windows-native"] }

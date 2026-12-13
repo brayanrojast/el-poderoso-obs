@@ -13,7 +13,7 @@ env:
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: "13.0"
   TARGET: x86_64-apple-darwin
-  ETAPA: "4"
+  ETAPA: "5"
   PACK_ID: com.brayanrojast.elpoderosoobs
   VPK_VERSION: "1.2.161"
   REPO_DESCARGAS: https://github.com/brayanrojast/el-poderoso-obs-descargas
@@ -135,3 +135,77 @@ jobs:
         if: always()
         run: |
           if [ -n "${KEYCHAIN:-}" ]; then security delete-keychain "$KEYCHAIN" || true; fi
+
+  windows:
+    name: Windows → release
+    # Después del Mac: se suma a la misma release (cada sistema lee su propio canal de Velopack).
+    needs: macos
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Versión
+        run: echo "VERSION=0.${ETAPA}.${{ github.run_number }}" >> "$GITHUB_ENV"
+
+      - name: Toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (código de Windows)
+        run: cargo clippy --workspace -- -D warnings
+
+      - name: Compilar
+        run: cargo build --release -p el-poderoso-obs
+
+      - name: Armar carpeta
+        run: |
+          mkdir -p dist-win
+          cp target/release/el-poderoso-obs.exe dist-win/
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Instalar vpk
+        run: dotnet tool install -g vpk --version "$VPK_VERSION"
+
+      - name: Bajar release anterior (para deltas)
+        env:
+          DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+        run: vpk download github --repoUrl "$REPO_DESCARGAS" --token "$DESCARGAS_TOKEN" -o Releases || echo "Sin release anterior de Windows"
+
+      - name: Empaquetar (vpk pack)
+        run: |
+          vpk pack \
+            --packId "$PACK_ID" \
+            --packVersion "$VERSION" \
+            --packTitle "El poderoso OBS" \
+            --packAuthors "brayanrojast" \
+            --packDir dist-win \
+            --mainExe el-poderoso-obs.exe \
+            -o Releases
+          ls -la Releases
+
+      - name: Publicar en el-poderoso-obs-descargas
+        env:
+          DESCARGAS_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+        run: |
+          subir() {
+            vpk upload github \
+              --repoUrl "$REPO_DESCARGAS" \
+              --token "$DESCARGAS_TOKEN" \
+              --publish \
+              --merge \
+              --releaseName "El poderoso OBS $VERSION" \
+              --tag "v$VERSION" \
+              -o Releases
+          }
+          subir && exit 0
+          for i in 1 2; do
+            echo "Reintento $i en 30 s…"; sleep 30
+            subir && exit 0
+          done
+          exit 1

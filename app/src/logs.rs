@@ -1,4 +1,5 @@
-//! Logs en ~/Library/Logs/el-poderoso-obs/app.log (en otros sistemas, carpeta temporal).
+//! Logs en ~/Library/Logs/el-poderoso-obs/app.log (macOS) o
+//! %LOCALAPPDATA%\el-poderoso-obs\logs\app.log (Windows).
 
 use simplelog::{ConfigBuilder, LevelFilter, WriteLogger};
 use std::fs::{self, OpenOptions};
@@ -13,6 +14,13 @@ pub fn carpeta() -> PathBuf {
             return PathBuf::from(home)
                 .join("Library/Logs")
                 .join(obs_core::NOMBRE_TECNICO);
+        }
+    }
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            return PathBuf::from(local)
+                .join(obs_core::NOMBRE_TECNICO)
+                .join("logs");
         }
     }
     std::env::temp_dir().join(obs_core::NOMBRE_TECNICO)

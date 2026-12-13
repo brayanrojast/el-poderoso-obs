@@ -4,16 +4,24 @@ use obs_core::proyecto::Proyecto;
 use std::path::PathBuf;
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME")
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
 }
 
+/// Carpeta de datos de la app: ~/Library/Application Support (macOS) o %APPDATA% (Windows).
+fn datos() -> PathBuf {
+    if cfg!(windows) {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home().join("AppData").join("Roaming"))
+    } else {
+        home().join("Library/Application Support")
+    }
+}
+
 pub fn ruta_proyecto() -> PathBuf {
-    home()
-        .join("Library/Application Support")
-        .join(obs_core::NOMBRE_TECNICO)
-        .join("proyecto.json")
+    datos().join(obs_core::NOMBRE_TECNICO).join("proyecto.json")
 }
 
 pub fn cargar() -> Proyecto {
@@ -40,13 +48,27 @@ pub fn carpeta_grabaciones(p: &Proyecto) -> PathBuf {
         .carpeta_grabaciones
         .as_ref()
         .map(PathBuf::from)
-        .unwrap_or_else(|| home().join("Movies").join(obs_core::NOMBRE_APP))
+        .unwrap_or_else(|| {
+            let videos = if cfg!(windows) { "Videos" } else { "Movies" };
+            home().join(videos).join(obs_core::NOMBRE_APP)
+        })
 }
 
 fn fecha() -> String {
-    std::process::Command::new("date")
-        .arg("+%Y-%m-%d %H.%M.%S")
-        .output()
+    let mut c = if cfg!(windows) {
+        let mut c = std::process::Command::new("powershell");
+        c.args([
+            "-NoProfile",
+            "-Command",
+            "Get-Date -Format 'yyyy-MM-dd HH.mm.ss'",
+        ]);
+        c
+    } else {
+        let mut c = std::process::Command::new("date");
+        c.arg("+%Y-%m-%d %H.%M.%S");
+        c
+    };
+    c.output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())

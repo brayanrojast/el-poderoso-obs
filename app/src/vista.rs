@@ -794,16 +794,16 @@ impl Estudio {
                                     .font_weight(FontWeight::BOLD)
                                     .child(obs_core::NOMBRE_APP),
                             )
-                            .child(div().text_color(t.tenue).child(format!(
-                                "Versión {}",
-                                self.actualizador.version_actual()
-                            )))
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(t.tenue)
-                                    .text_center()
-                                    .child("Streaming nativo para macOS: captura, composición y H.264 en la GPU."),
+                                div().text_color(t.tenue).child(format!(
+                                    "Versión {}",
+                                    self.actualizador.version_actual()
+                                )),
+                            )
+                            .child(
+                                div().text_xs().text_color(t.tenue).text_center().child(
+                                    "Streaming nativo: captura, composición y H.264 en la GPU.",
+                                ),
                             )
                             .child(
                                 div()
@@ -831,7 +831,9 @@ impl Estudio {
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(hover))
                                     .child("Cerrar")
-                                    .on_click(cx.listener(|this, _, _, cx| this.cerrar_emergente(cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.cerrar_emergente(cx)),
+                                    ),
                             ),
                     )
                     .into_any_element()
@@ -1494,7 +1496,8 @@ impl Estudio {
             .items_center()
             .h(px(46.))
             .flex_shrink_0()
-            .pl(px(86.))
+            // En macOS deja lugar a los semáforos.
+            .pl(px(if cfg!(target_os = "macos") { 86. } else { 12. }))
             .pr_3()
             .gap_2()
             .border_b_1()

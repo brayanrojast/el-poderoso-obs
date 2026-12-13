@@ -1,4 +1,6 @@
 //! El poderoso OBS — punto de entrada.
+// En Windows, sin ventana de consola detrás de la app.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod almacen;
 mod diagnostico;
@@ -48,8 +50,9 @@ fn main() {
                         window_min_size: Some(size(px(1100.), px(700.))),
                         titlebar: Some(gpui::TitlebarOptions {
                             title: Some(obs_core::NOMBRE_APP.into()),
-                            // Barra de título propia, con los semáforos de macOS integrados.
-                            appears_transparent: true,
+                            // macOS: barra de título propia, con los semáforos integrados.
+                            // Windows: la barra del sistema (con minimizar, maximizar y cerrar).
+                            appears_transparent: cfg!(target_os = "macos"),
                             traffic_light_position: Some(gpui::point(px(16.), px(17.))),
                         }),
                         ..Default::default()

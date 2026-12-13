@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/obs-core", "crates/obs-platform", "crates/platform-macos", "app"]
+members = ["crates/obs-core", "crates/obs-platform", "crates/platform-macos", "crates/platform-windows", "app"]
 
 [workspace.package]
 version = "0.0.0"
@@ -12,6 +12,7 @@ publish = false
 obs-core = { path = "crates/obs-core" }
 obs-platform = { path = "crates/obs-platform" }
 platform-macos = { path = "crates/platform-macos" }
+platform-windows = { path = "crates/platform-windows" }
 
 [profile.release]
 lto = "thin"
